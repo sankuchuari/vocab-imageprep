@@ -8,6 +8,12 @@ pub use DOC::{doc_main, doc_main_from_path};
 use anyhow::Result;
 use std::path::Path;
 
+/// 预热接口：可在下游应用启动时（如后台线程）提前调用，将 DOC 与 OCR 模型加载进全局单例缓存
+pub fn warmup() -> Result<()> {
+    DOC::warmup()?;
+    OCR::warmup()?;
+    Ok(())
+}
 
 /// rlib 对外唯一主入口：传入拍摄的图片路径，自动完成文档矫正、锐化压缩与 OCR，返回 JSON 字符串
 pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
