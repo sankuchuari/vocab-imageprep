@@ -9,7 +9,11 @@ use ort::{
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
 
@@ -19,21 +23,24 @@ const NETWORK_STRIDE: u32 = 8;
 const OUTPUT_MAX_LONG_SIDE: u32 = 1800;
 const MAX_FILE_BYTES: usize = 300 * 1024;
 
-/// 文档图像矫正、锐化、曝光增强与 8 位灰度压缩主入口（全平台通用，模型已内置于 rlib）
-///
-/// # 参数
-/// - `img_bytes`: 输入图像的原始编码字节数据（支持 JPG/PNG/WebP 等格式）
-///
-/// # 返回值
-/// 返回处理完成并压缩至 300KB 以内的 8 位灰度 JPEG 字节流 (`Vec<u8>`)
-pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
-    // 1. 初始化 ONNX Runtime（开启最高图优化 + 8 线程）
+/// 全局单例缓存：ONNX Session
+static DOC_SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
+
+pub fn warmup() -> Result<()> {
+    get_or_init_session().map(|_| ())
+}
+
+fn get_or_init_session() -> Result<&'static Mutex<Session>> {
+    if let Some(session) = DOC_SESSION.get() {
+        return Ok(session);
+    }
+
     let env = ort::init()
         .with_name("uvdoc")
         .build()
         .map_err(|e| anyhow!("初始化 ONNX Runtime 环境失败: {e}"))?;
 
-    let mut session = Session::builder(&env)
+    let session = Session::builder(&env)
         .map_err(|e| anyhow!("创建 SessionBuilder 失败: {e}"))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| anyhow!("设置图优化级别失败: {e}"))?
@@ -41,6 +48,17 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
         .map_err(|e| anyhow!("设置线程数失败: {e}"))?
         .commit_from_memory(UVDOC_MODEL_BYTES)
         .map_err(|e| anyhow!("加载内置 ONNX 模型失败: {e}"))?;
+
+    Ok(DOC_SESSION.get_or_init(|| Mutex::new(session)))
+}
+
+/// 文档图像矫正、锐化、曝光增强与 8 位灰度压缩主入口（全平台通用，模型已内置并单例缓存）
+pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
+    // 1. 获取全局缓存的 ONNX Session
+    let session_mutex = get_or_init_session()?;
+    let mut session = session_mutex
+        .lock()
+        .map_err(|e| anyhow!("获取 ONNX Session 锁失败: {e}"))?;
 
     let input_name = session.inputs()[0].name().to_string();
 
@@ -78,6 +96,9 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
             imageops::resize(&rectified, final_w, final_h, FilterType::Triangle)
         }
     };
+
+    // 显式提前释放锁，后续纯 CPU 后处理不阻塞其他线程推理
+    drop(session);
 
     // 4. 极速灰度转换 + 整数锐化 + LUT 曝光 + JPEG 压缩
     fast_enhance_and_compress(&rectified_rgb, MAX_FILE_BYTES)
