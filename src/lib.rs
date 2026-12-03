@@ -27,5 +27,5 @@ pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
 /// 内存字节流版本（适合移动端相册/相机直接传字节流）
 pub fn process_bytes_to_json(img_bytes: &[u8]) -> Result<String> {
     let processed_img_bytes = DOC::doc_main(img_bytes)?;
-    OCR::ocr_main(&processed_img_bytes)
+    OCR::ocr_main(processed_img_bytes)
 }
