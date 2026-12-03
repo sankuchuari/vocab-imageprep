@@ -1,12 +1,35 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use rusto::{DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, RustO};
 use serde::Serialize;
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
 
 /// 编译期直接将 OCR 模型与字典打进 rlib
 const OCR_DET_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_det.rten");
 const OCR_REC_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_rec.rten");
 const OCR_DICT_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_dict.txt");
+
+/// 全局单例缓存：RustO OCR 实例
+static OCR_INSTANCE: OnceLock<Mutex<RustO>> = OnceLock::new();
+
+pub fn warmup() -> Result<()> {
+    get_or_init_ocr().map(|_| ())
+}
+
+fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
+    if let Some(ocr) = OCR_INSTANCE.get() {
+        return Ok(ocr);
+    }
+
+    let (det_path, rec_path, dict_path) = ensure_embedded_models()?;
+    let config = InitializeConfig::ppv6(det_path, rec_path, dict_path);
+    let ocr = RustO::initialize(config)?;
+
+    Ok(OCR_INSTANCE.get_or_init(|| Mutex::new(ocr)))
+}
 
 #[derive(Serialize)]
 pub struct TextBlock {
@@ -23,30 +46,24 @@ pub struct OcrResponse {
     pub blocks: Vec<TextBlock>,
 }
 
-/// 接收预处理后的图像字节流，执行 OCR 并返回 JSON 字符串
-pub fn ocr_main(processed_img_bytes: &[u8]) -> Result<String> {
+/// 接收预处理后的图像字节流，直接通过 ImageSource::Bytes 执行 OCR（零拷贝、零临时文件落盘）
+pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
     let start = std::time::Instant::now();
 
-    // 1. 确保内置模型已释放到临时目录（仅首次释放，后续直接复用）
-    let (det_path, rec_path, dict_path) = ensure_embedded_models()?;
+    // 1. 获取全局缓存的 RustO 实例
+    let ocr_mutex = get_or_init_ocr()?;
+    let mut ocr = ocr_mutex
+        .lock()
+        .map_err(|e| anyhow!("获取 OCR 实例锁失败: {e}"))?;
 
-    let config = InitializeConfig::ppv6(det_path, rec_path, dict_path);
-    let mut ocr = RustO::initialize(config)?;
-
-    // 2. 写入临时文件传给 ImageSource::Path，识别完立刻清理（全平台 100% 兼容）
-    let temp_img_path = std::env::temp_dir().join(format!(
-        "vocab_ocr_tmp_{}.jpg",
-        std::process::id()
-    ));
-    fs::write(&temp_img_path, processed_img_bytes).context("写入临时图像失败")?;
-
-    let detect_res = ocr.detect_text(
-        &ImageSource::Path(temp_img_path.clone()),
+    // 2. 直接传入内存 Vec<u8>，彻底跳过临时文件磁盘 I/O
+    let result = ocr.detect_text(
+        &ImageSource::Bytes(processed_img_bytes),
         &OcrRunOptions::default(),
-    );
-    let _ = fs::remove_file(&temp_img_path); // 无论成功失败都清理临时文件
-    let result = detect_res?;
+    )?;
 
+    // 显式提前释放锁
+    drop(ocr);
 
     // 3. 解析识别结果
     let mut blocks = Vec::new();
