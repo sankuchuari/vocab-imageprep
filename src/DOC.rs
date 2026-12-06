@@ -5,6 +5,7 @@ use image::{
     imageops::{self, FilterType},
 };
 use ort::{
+    environment::Environment,
     inputs,
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
