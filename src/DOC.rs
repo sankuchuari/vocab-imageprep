@@ -114,7 +114,7 @@ fn should_prefer_gpu() -> bool {
 ///             它的职责是把刚才那份配置打包成 ort 统一认识的执行提供者调度对象（也就是ExecutionProviderDispatch）
 ///             .build() 在这里直接返回的是 ExecutionProviderDispatch 值本身（而不是 Result<ExecutionProviderDispatch>）
 fn attach_platform_providers(
-    mut builder: ort::session::builder::SessionBuilder,
+    builder: ort::session::builder::SessionBuilder,
 ) -> Result<ort::session::builder::SessionBuilder> {
 
     // 确保底层运行时已初始化（Linux 下会在此步完成动态库加载）
