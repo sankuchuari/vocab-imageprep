@@ -7,7 +7,7 @@ use image::{
 use ort::{
     environment::Environment,
     inputs,
-    session::{builder::GraphOptimizationLevel, Session},
+    session::{Session, builder::GraphOptimizationLevel},
     value::Tensor,
 };
 
