@@ -162,7 +162,7 @@ fn attach_platform_providers(
 /// 作用：在 Linux 上实现 ONNX Runtime（ort crate）动态库的按需单次初始化、多级路径回退查找，以及无外部依赖的 GPU 硬件探测
 #[cfg(target_os = "linux")]
 mod linux_loader {
-    use anyhow::{anyhow, Result, Context};
+    use anyhow::{Context, Result};
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, OnceLock};
 
