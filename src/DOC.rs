@@ -301,28 +301,6 @@ mod linux_loader {
     }
 }
 
-#[cfg(target_os = "android")]
-mod android_loader {
-    use anyhow::{Context, Result};
-    use std::sync::{Mutex, OnceLock};
-
-    static ORT_INIT_LOCK: Mutex<()> = Mutex::new(());
-    static ORT_INITIALIZED: OnceLock<()> = OnceLock::new();
-
-    pub fn ensure_initialized() -> Result<()> {
-        if ORT_INITIALIZED.get().is_some() {
-            return Ok(());
-        }
-        let _guard = ORT_INIT_LOCK
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Android ORT 初始化锁中毒"))?;
-        if ORT_INITIALIZED.get().is_some() {
-            return Ok(());
-        }
-
-        // 优先读取显式环境变量，默认直接交由 Android 系统 linker 从 nativeLibraryDir 加载
-        let dylib_path = std::env::var("ORT_DYLIB_PATH")
-            .unwrap_or_else(|_| "libonnxruntime.so".to_string());
 
         ort::init_from(&dylib_path)
             .with_context(|| format!("Android 加载 ONNX Runtime 动态库失败 ({dylib_path})"))?
