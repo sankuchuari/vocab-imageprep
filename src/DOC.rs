@@ -37,7 +37,8 @@ const NETWORK_STRIDE: u32 = 8;
 const OUTPUT_MAX_LONG_SIDE: u32 = 1800;
 const MAX_FILE_BYTES: usize = 300 * 1024;
 
-/// 全局单例缓存：ONNX Session
+/// 全局单例缓存：ONNX Runtime Environment（单进程严格只允许构建一次）
+static ORT_ENV: OnceLock<Environment> = OnceLock::new();
 static DOC_SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
 
 pub fn warmup() -> Result<()> {
