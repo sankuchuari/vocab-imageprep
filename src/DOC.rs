@@ -191,46 +191,6 @@ fn attach_platform_providers(
 #[cfg(target_os = "linux")]
 mod linux_loader {
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, OnceLock};
-
-    // 幂等单次初始化（OnceLock）
-    static ORT_INIT_LOCK: Mutex<()> = Mutex::new(());
-    static ORT_INITIALIZED: OnceLock<()> = OnceLock::new();
-
-    /// 特性：1. 幂等性与失败可重试
-    ///          • 成功即固化：仅当 ort::init_from 与 .build() 全部成功后，才调用 ORT_INITIALIZED.set(()) 写入完成标记。
-    ///          • 失败不锁死：若动态库加载失败或全局环境构建返回 Err，不会写入 ORT_INITIALIZED，后续再次调用仍会重新尝试初始化。
-    ///      2.高性能快路径与线程安全
-    ///          • 无锁快路径：初始化完成后，每次调用先检查 ORT_INITIALIZED.get().is_some()，命中即直接返回 Ok(())，避免每次推理或调用都争抢互斥锁。
-    ///          • 互斥串行慢路径：未初始化时通过 ORT_INIT_LOCK.lock() 串行化首次加载与构建，防止多线程并发调用时同时触发重复初始化。
-    ///          • 双检锁防重复：获取锁后再次检查 ORT_INITIALIZED.get().is_some()，若等待锁期间已有其他线程完成初始化，则直接返回 Ok(())。
-    ///      3.明确错误上下文与全局环境命名
-    ///          • 错误链清晰：通过 .with_context(...) 与 .context(...) 为动态库路径加载失败和全局环境提交失败附带可读上下文，便于定位问题。
-    ///          • 全局环境配置：初始化时将全局环境名称设为 "uvdoc"，满足单进程内 ONNX Runtime 全局实例的统一注册需求。
-    pub fn ensure_initialized() -> Result<()> {
-        // 快路径：已成功初始化则直接返回，无需加锁
-        if ORT_INITIALIZED.get().is_some() {
-            return Ok(());
-        }
-        // 慢路径：串行执行加载与全局构建，避免多线程同时撞初始化
-        let _guard = ORT_INIT_LOCK
-            .lock()
-            .map_err(|_| anyhow::anyhow!("ORT 初始化锁中毒"))?;
-        // 拿到锁后二次检查，防止等待期间别的线程刚初始化成功
-        if ORT_INITIALIZED.get().is_some() {
-            return Ok(());
-        }
-
-        let dylib_path = resolve_ort_dylib_path();
-        ort::init_from(&dylib_path)
-            .with_context(|| format!("加载 ONNX Runtime 动态库失败 ({})", dylib_path.display()))?
-            .with_name("uvdoc")
-            .build()
-            .context("提交 ONNX Runtime 全局环境失败")?;
-
-        let _ = ORT_INITIALIZED.set(());
-        Ok(())
-    }
 
     /// 解析 `libonnxruntime.so` 路径的优先级策略：
     /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`
