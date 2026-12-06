@@ -110,34 +110,9 @@ fn attach_platform_providers(
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     {
-        // 构造包含 CoreML::default().build() 的 Vec<ExecutionProviderDispatch>
-        // :default().build() 造出了一张“EP 配置单 / 调度描述”（ExecutionProviderDispatch），并把它放进 eps: Vec<ExecutionProviderDispatch> 里
-        let eps: Vec<ExecutionProviderDispatch> = vec![
-            // 第一步- ::default() —— 返回一个“默认配置结构体”
-            // CoreML、CUDA、DirectML 各自实现了标准库的 Default trait 调用 ::default() 时，函数会在内部填好一组默认参数，然后直接返回一个配置结构体实例，这一步一般只是在内存里组装配置值，通常不会失败，也不加载显卡驱动
-            // 第二步- .build() —— 返回一个“可挂载的执行提供者调度器”
-            // 它的职责是把刚才那份配置打包成 ort 统一认识的执行提供者调度对象（也就是ExecutionProviderDispatch）
-            // .build() 在这里直接返回的是 ExecutionProviderDispatch 值本身（而不是 Result<ExecutionProviderDispatch>）
-            CoreML::default().build()
-        ];
-        if !eps.is_empty() {
-            // 非空时调用 builder.with_execution_providers(eps)
-            //  builder.with_execution_providers(eps) 把这份列表（eps: Vec<ExecutionProviderDispatch> ）交给了 SessionBuilder
-            let builder = match builder.with_execution_providers(eps) {
-                // 成功则更新 builder
-                Ok(next_builder) => next_builder,
-                // 失败则打印警告并返回 Err(...)
-                Err(err) => {
-                    eprintln!("警告：挂载 CoreML EP 失败，交由上层回退 CPU: {err}");
-                    return Err(anyhow!("挂载 CoreML EP 失败: {err}"));
-                }
-            };
-            // 成功则返回builder
-            return Ok(builder);
-        }
-        // 未匹配到任何环境时返回默认builder
-        Ok(builder)
+        eps.push(CoreML::default().build());
     }
+
 
     // 除 macOS Apple Silicon 外的其他平台/架构
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
