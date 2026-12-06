@@ -197,9 +197,16 @@ mod linux_loader {
     static ORT_INIT_LOCK: Mutex<()> = Mutex::new(());
     static ORT_INITIALIZED: OnceLock<()> = OnceLock::new();
 
-    /// 特性：1.首次失败时：ORT_INITIALIZED.set(()) 不会执行，下次再调 ensure_initialized() 会重新尝试加载与初始化（比如等文件放好、权限修好或显存释放后再试），不会被“永久锁死”
-    ///      2.初始化成功后：ORT_INITIALIZED.set(()) 写入标记，后续调用直接命中 ORT_INITIALIZED.get().is_some()，开销极低且不再重复初始化
-    ///      3.并发安全：即使两个线程同时首次进入，最坏情况是并发跑一次初始化，随后都会 set(()) 并收敛到已初始化状态
+    /// 特性：1. 幂等性与失败可重试
+    ///          • 成功即固化：仅当 ort::init_from 与 .build() 全部成功后，才调用 ORT_INITIALIZED.set(()) 写入完成标记。
+    ///          • 失败不锁死：若动态库加载失败或全局环境构建返回 Err，不会写入 ORT_INITIALIZED，后续再次调用仍会重新尝试初始化。
+    ///      2.高性能快路径与线程安全
+    ///          • 无锁快路径：初始化完成后，每次调用先检查 ORT_INITIALIZED.get().is_some()，命中即直接返回 Ok(())，避免每次推理或调用都争抢互斥锁。
+    ///          • 互斥串行慢路径：未初始化时通过 ORT_INIT_LOCK.lock() 串行化首次加载与构建，防止多线程并发调用时同时触发重复初始化。
+    ///          • 双检锁防重复：获取锁后再次检查 ORT_INITIALIZED.get().is_some()，若等待锁期间已有其他线程完成初始化，则直接返回 Ok(())。
+    ///      3.明确错误上下文与全局环境命名
+    ///          • 错误链清晰：通过 .with_context(...) 与 .context(...) 为动态库路径加载失败和全局环境提交失败附带可读上下文，便于定位问题。
+    ///          • 全局环境配置：初始化时将全局环境名称设为 "uvdoc"，满足单进程内 ONNX Runtime 全局实例的统一注册需求。
     pub fn ensure_initialized() -> Result<()> {
         // 快路径：已成功初始化则直接返回，无需加锁
         if ORT_INITIALIZED.get().is_some() {
