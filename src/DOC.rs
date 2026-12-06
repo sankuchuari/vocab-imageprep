@@ -16,7 +16,18 @@ use std::{
     path::Path,
     sync::{Mutex, OnceLock},
 };
-use ort::ep::ExecutionProviderDispatch;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use ort::ep::CoreML;
+
+#[cfg(target_os = "windows")]
+use ort::ep::{CUDA, DirectML};
+
+#[cfg(target_os = "linux")]
+use ort::ep::{CUDA, ROCm};
+
+#[cfg(target_os = "android")]
+use ort::ep::{NNAPI, XNNPACK};
+
 
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
 
