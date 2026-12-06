@@ -9,9 +9,15 @@ use ort::{
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
-use ort::ep::CoreML;
+
+//根据编译环境解注
+// macOS ARM（Apple Silicon）
+//use ort::ep::CoreML;
+// NVIDIA
 // use ort::ep::CUDA;
+//DirectX 12
 // use ort::ep::DirectML;
+
 use std::{
     fs,
     path::Path,
@@ -92,7 +98,7 @@ fn attach_platform_providers(
                 Ok(next_builder) => next_builder,
                 // 失败则打印警告并返回 Err(...)
                 Err(err) => {
-                    eprintln!("警告：挂载 CoreML EP 失败，交由上层回退 CPU:: {err}");
+                    eprintln!("警告：挂载 CoreML EP 失败，交由上层回退 CPU: {err}");
                     return Err(anyhow!("挂载 CoreML EP 失败: {err}"));
                 }
             };
@@ -125,7 +131,7 @@ fn attach_platform_providers(
             let builder = match builder.with_execution_providers(eps) {
                 Ok(configured) => configured,
                 Err(err) => {
-                    eprintln!("警告：挂载 GPU EP 失败，交由上层回退 CPU:: {err}");
+                    eprintln!("警告：挂载 GPU EP 失败，交由上层回退 CPU: {err}");
                     return Err(anyhow!("挂载 GPU EP 失败: {err}"));
                 }
             };
@@ -150,7 +156,7 @@ fn try_build_gpu_session(
     }
 
     // 配置并构建 Session（Session::builder(&env)）
-    // 创建构建器：基于传入的于 get_or_init_session 中创建的 env 初始化 SessionBuilder
+    // 创建构建器：基于传入的env (get_or_init_session 中创建) 初始化 SessionBuilder
     let builder = Session::builder(env)
         .map_err(|e| anyhow!("创建 GPU SessionBuilder 失败: {e}"))?
         // 开启最高图优化：设置 GraphOptimizationLevel::Level3，让 ONNX Runtime 在加载时对计算图做更激进的算子融合与优化（换取更快的推理速度，首次初始化会多花一点时间）
@@ -244,28 +250,53 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>> {
     Ok(DOC_SESSION.get_or_init(|| Mutex::new(session)))
 }
 
-/// 文档图像矫正、锐化、曝光增强与 8 位灰度压缩主入口（全平台通用，模型已内置并单例缓存）
+/// 函数说明
+/// 描述：文档图像矫正、锐化、曝光增强与 8 位灰度压缩主入口（全平台通用，模型已内置并单例缓存）
 pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
-    // 1. 获取全局缓存的 ONNX Session
+    // 获取并锁定推理 Session
+    // 调用 get_or_init_session()? 获取全局单例中的 &'static Mutex<Session>
     let session_mutex = get_or_init_session()?;
+    // 通过 get_or_init_session()? 拿到 session_mutex 后，它的实际类型是 &'static Mutex<Session>，可以拆成三层来看
+    // 1. &'static（静态生命周期不可变引用）：借自模块级全局单例 static DOC_SESSION: OnceLock<Mutex<Session>>。只要进程还在运行，这个引用就一直有效，不会悬空
+    // 2. Mutex<...>（互斥锁容器）：提供线程安全的排他访问——同一时刻只允许一个线程拿到里面的 Session 来跑推理，其他线程调用 .lock() 时会阻塞等待
+    // 3. Session（ONNX Runtime 会话实例）：里面装着已加载并优化好的 uvdoc.onnx 模型与执行提供者配置，执行推理时需要可变借用（&mut Session）
+
+    // 通过.lock() 获取可变 Session 守卫
     let mut session = session_mutex
         .lock()
         .map_err(|e| anyhow!("获取 ONNX Session 锁失败: {e}"))?;
+    //调用 session_mutex.lock() 后，在标准库 std::sync::Mutex 中 lock() 返回 LockResult<MutexGuard<'_, Session>>，处理锁中毒后拿到的是 MutexGuard<'_, Session>）
+    // 1. 它是一个 RAII guard，只要这个 guard 还在当前作用域内，当前线程就独占着这把锁
+    // 2. 通过 Deref / DerefMut 像 &mut Session 一样用。 MutexGuard<'_, Session> 实现了 DerefMut<Target Session>，所以可以直接把它当成 &mut Session 传给 session.run(...)（或者通过 &mut *guard 显式拿到 &mut Session）
+    // 3. 离开作用域或显式 drop(guard) 时自动解锁。一旦 guard 被释放，锁就会立刻解开
 
+
+    // 从加载好的 ONNX 模型 Session 里，取出“第 1 个输入节点”的名字，并复制成独立的 String 保存到 input_name 中，方便后面调用 session.run(...) 时把输入张量传给正确的输入端口
+    // 1. session.inputs()：获取当前 ONNX Session 的输入元数据列表（模型导出时定义了几个输入节点，这里就列出它们的描述信息，而不是已经算出来的像素数据）
+    // 2. [0]：取列表里的第 0 个（也就是第一个）输入节点。uvdoc.onnx 这种单输入图像矫正模型通常只有一个输入端口，所以直接拿索引 0
+    // 3. .name()：读取这个输入节点在 ONNX 计算图里的名称（比如 "input" 或 "image" 之类的字符串切片，通常借用了 session 内部的生命周期）
+    // 4. .to_string()：把借来的字符串切片转换成拥有独立所有权的 String 存进 input_name。这样后面 run_inference 传 &str 或 String 时，不会和 session 的可变借用（&mut session）纠缠在一起
     let input_name = session.inputs()[0].name().to_string();
 
-    // 2. 从内存字节流解码原图
+    // 解码原图并计算尺寸
+    // 用 image::load_from_memory(img_bytes) 解码并转为 RgbImage（.to_rgb8()）
     let orig_img = image::load_from_memory(img_bytes)
         .context("从内存解码输入图片失败")?
         .to_rgb8();
+    // 通过 RgbImage::dimensions(&self) 获取原图宽高
     let (orig_w, orig_h) = orig_img.dimensions();
+    // 调用 compute_optimal_size(orig_w, orig_h) 得到模型推理尺寸 (opt_w, opt_h)
     let (opt_w, opt_h) = compute_optimal_size(orig_w, orig_h);
+    // 调用 compute_target_output_size(orig_w, orig_h, OUTPUT_MAX_LONG_SIDE)（1800）得到矫正后目标尺寸 (final_w, final_h)
     let (final_w, final_h) = compute_target_output_size(orig_w, orig_h, OUTPUT_MAX_LONG_SIDE);
 
-    // 3. 推理并直接缩放到最终输出尺寸
+    // 执行推理与尺寸对齐
+    // run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h)
     let rectified_rgb = match run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h) {
         Ok((out_data, out_w, out_h)) => {
+            // 成功后调用 postprocess(&out_data, out_w, out_h) 还原为 RgbImage
             let rectified = postprocess(&out_data, out_w, out_h);
+            // 若 (out_w, out_h) 等于 (final_w, final_h) 直接使用，否则用 FilterType::Triangle 缩放到 (final_w, final_h)
             if out_w == final_w && out_h == final_h {
                 rectified
             } else {
@@ -273,15 +304,19 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
             }
         }
         Err(_) => {
+            // 失败后判断 let is_portrait = orig_h > orig_w
             let is_portrait = orig_h > orig_w;
+            // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则克隆原图为 working
             let working = if is_portrait {
                 imageops::rotate90(&orig_img)
             } else {
                 orig_img.clone()
             };
+            // 固定以 712 x 488 调用 run_inference 并 postprocess
             let (out_data, out_w, out_h) =
                 run_inference(&mut session, &input_name, &working, 712, 488)?;
             let mut rectified = postprocess(&out_data, out_w, out_h);
+            // 若之前旋转过则用 imageops::rotate270 还原方向，最后 Triangle 缩放到 (final_w, final_h)
             if is_portrait {
                 rectified = imageops::rotate270(&rectified);
             }
@@ -292,7 +327,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 显式提前释放锁，后续纯 CPU 后处理不阻塞其他线程推理
     drop(session);
 
-    // 4. 极速灰度转换 + 整数锐化 + LUT 曝光 + JPEG 压缩
+    // 极速灰度转换 + 整数锐化 + LUT 曝光 + JPEG 压缩
     fast_enhance_and_compress(&rectified_rgb, MAX_FILE_BYTES)
 }
 
@@ -302,13 +337,19 @@ pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> 
     doc_main(&img_bytes)
 }
 
+/// 函数说明
+/// 描述：把矫正后的彩色文档图（&RgbImage）变成高对比、锐利、单通道灰度的 JPEG 字节流，并自动把体积压到 max_bytes（如 300 KB）以内，方便后续传给 OCR 识别
+/// 特性：1. 边界条件：当 quality 降到 50 且宽高不断乘 0.85 时，理论上只要图片足够小、字节数总会降下来；不过极端情况下循环次数较多，实际使用中一般几轮就能达标
+///      2. 色彩丢失是有意的：这一步把彩色转成了单通道灰度并锐化，适合文档文字识别，但如果是保留彩印/印章/照片细节的场景，需要评估是否合适
 fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>> {
     let (w, h) = img.dimensions();
 
     // 预计算曝光 + 对比度 256 级查表
+    // 先算好 0..256 每个亮度值经过“曝光增益 1.25 + 对比度 1.25”变换并夹紧到 [0, 1]、再映射回 0..=255 的结果
     let exposure_gain = 1.25_f32;
     let contrast = 1.25_f32;
     let mut lut = [0u8; 256];
+    // 后面几百万个像素直接查数组 lut[luma]，不用每个像素都重复做浮点乘除
     for i in 0..256 {
         let val = i as f32 / 255.0;
         let exposed = (val * exposure_gain - 0.5) * contrast + 0.5;
@@ -319,6 +360,8 @@ fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>
     let raw_rgb = img.as_raw();
     let pixel_count = (w * h) as usize;
     let mut gray_buf = vec![0u8; pixel_count];
+    // 遍历 RGB 字节，用权重 77 * R + 150 * G + 29 * B 再右移 8 位（近似 0.299R + 0.587G + 0.114B）快速算亮度索引 luma，立刻用 lut[luma] 填入 gray_buf
+    // 整个灰度化和调色合并成一次遍历，减少中间内存往返
     for i in 0..pixel_count {
         let r = raw_rgb[i * 3] as u32;
         let g = raw_rgb[i * 3 + 1] as u32;
@@ -328,6 +371,7 @@ fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>
     }
 
     // 极速整数 3x3 边缘锐化
+    // 在内圈像素（避开最外圈 1 像素边界）上，用中心像素 12 倍减去上下左右四邻域之和的 2 倍，再算术右移 2 位（相当于除以 4）并夹紧到 0..=255，让文字边缘更清楚
     let mut sharp_buf = gray_buf.clone();
     let uw = w as usize;
     let uh = h as usize;
@@ -346,11 +390,12 @@ fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>
             }
         }
     }
-
+    //用 GrayImage::from_raw 把 sharp_buf 包装成单通道灰度图（L8）
     let mut gray = GrayImage::from_raw(w, h, sharp_buf)
         .ok_or_else(|| anyhow!("构建灰度图像缓冲区失败"))?;
 
     // 自适应 JPEG 压缩至 300KB 以内
+    // 从 quality = 85 开始编码 JPEG
     let mut quality = 85u8;
     loop {
         let (cw, ch) = gray.dimensions();
@@ -360,13 +405,16 @@ fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>
             .write_image(gray.as_raw(), cw, ch, ColorType::L8.into())
             .map_err(|e| anyhow!("编码 JPEG 失败: {e}"))?;
 
+        // 如果体积小于或等于 max_bytes，直接返回 buf
         if buf.len() <= max_bytes {
             return Ok(buf);
         }
 
+        // 如果体积偏大且 quality > 50，每次把画质降 10 再试
         if quality > 50 {
             quality -= 10;
         } else {
+            // 如果画质已经降到 50 及以下还是超标，就把灰度图宽高各按 0.85 倍缩小（FilterType::Triangle），继续循环直到达标
             gray = imageops::resize(
                 &gray,
                 (cw as f32 * 0.85) as u32,
@@ -377,11 +425,23 @@ fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>
     }
 }
 
+/// 函数说明
+/// 描述：当原图长边超过 max_long 时，按比例缩小到长边不超过 max_long，输出 (target_w, target_h)；如果原图本来就不超过 max_long，就直接原封不动返回 (orig_w, orig_h)（常用于控制最终输出/编码图像的尺寸上限，避免大图体积过大或耗时过长）
+/// 作用：得到矫正后目标尺寸 (final_w, final_h)
+/// 特性：1.它不做步长对齐：这个函数只做“超长边等比缩放”，不会把宽高凑成 NETWORK_STRIDE 的整数倍，更适合最终导出/压缩阶段控制分辨率上限
+///      2.极小概率的 1px 误差：长边那一条边理论上应接近 max_long，但因为宽和高各自 .round() 取整，极端长宽比下可能相差 1 个像素左右
+///      3.输入为 0 的情况：若 orig_w == 0 且 orig_h == 0，long 为 0；若 max_long >= 0 会直接返回 (0, 0)，若 max_long 设为 0 且 long > 0，scale 为 0.0，最终会返回 (0, 0)
 fn compute_target_output_size(orig_w: u32, orig_h: u32, max_long: u32) -> (u32, u32) {
+    // 判断长边是否超限
+    // 取出原图宽、高中较大的那个作为 long
     let long = orig_w.max(orig_h);
+    // 如果长边小于或等于 max_long，说明图片尺寸已经在允许上限内，直接返回原宽高 (orig_w, orig_h)，不做多余缩放
     if long <= max_long {
         return (orig_w, orig_h);
     }
+    // 计算等比缩小比例并四舍五入输出
+    // long > max_long，所以 scale = max_long as f32 / long as f32 一定在 0.0 到 1.0 之间（等比缩小）
+    // 宽和高各自乘上 scale，用 .round() 四舍五入到最近整数再转回 u32
     let scale = max_long as f32 / long as f32;
     (
         (orig_w as f32 * scale).round() as u32,
@@ -389,16 +449,29 @@ fn compute_target_output_size(orig_w: u32, orig_h: u32, max_long: u32) -> (u32, 
     )
 }
 
+/// 函数说明
+/// 描述：根据原图宽高 (orig_w, orig_h)，按比例把长边限制在 [MIN_LONG_SIDE, MAX_LONG_SIDE] 之间，再把宽和高都对齐到网络步长 NETWORK_STRIDE 的整数倍，输出 (target_w, target_h) 给后面的预处理缩放和模型推理使用
+/// 作用：得到模型推理尺寸 (opt_w, opt_h)
+/// 特性：1.宽高比会有轻微微调：因为 scale 先等比缩放，紧接着宽和高又各自 .round() 对齐到了 NETWORK_STRIDE 的整数倍，最终比例可能和原图差几个像素，属于对齐步长时的正常 trade-off
+///      2.假设输入有效：orig_w 和 orig_h 正常情况下应大于 0；如果传入 0，long_side 为 0.0 做除法会出现 NaN/inf，实际调用前最好保证原图尺寸非零
 fn compute_optimal_size(orig_w: u32, orig_h: u32) -> (usize, usize) {
+    // 找长边并钳制到目标范围
+    // orig_w.max(orig_h) 取出原图宽、高里的较大值作为“长边”
     let long_side = orig_w.max(orig_h) as f32;
+    // .clamp(MIN_LONG_SIDE as f32, MAX_LONG_SIDE as f32) 把长边压在允许区间内：太小就放大到下限，太大就缩小到上限，中间则保持原长边不变
     let target_long = long_side.clamp(MIN_LONG_SIDE as f32, MAX_LONG_SIDE as f32);
+    // scale = target_long / long_side 算出等比缩放比例（长边缩小 scale < 1，放大 scale > 1，不变则是 1.0）
     let scale = target_long / long_side;
 
+    // 闭包 align：对齐到 NETWORK_STRIDE 的倍数
     let align = |val: f32| -> usize {
+        // 神经网络（比如带下采样/上采样的卷积或矫正网络）要求输入宽高能被步长（当前 NETWORK_STRIDE = 8）整除，否则特征图尺寸对不上或容易报错
+        // val / NETWORK_STRIDE as f32 算出“占了几个步长”，.round() 四舍五入取整，.max(1) 保证至少是 1 个步长（防止变成 0），再乘回 NETWORK_STRIDE 得到对齐后的像素边长
         let rounded = ((val / NETWORK_STRIDE as f32).round() as u32).max(1) * NETWORK_STRIDE;
         rounded as usize
     };
 
+    // 返回对齐后的 (宽, 高)
     (align(orig_w as f32 * scale), align(orig_h as f32 * scale))
 }
 
@@ -444,20 +517,41 @@ fn preprocess(img: &RgbImage, target_w: usize, target_h: usize) -> Vec<f32> {
     data
 }
 
-fn postprocess(data: &[f32], width: u32, height: u32) -> RgbImage {
+/// 函数说明
+/// 描述：把 ONNX 模型推理输出的浮点张量（&[f32]，按 CHW 通道优先排列）还原成 image 库的 RgbImage（按 HWC 像素交错的 u8 图像），方便后续旋转、缩放和增强压缩
+/// 特性：1. 启发式 max_val <= 2.0 只是兜底判断：绝大多数情况下确实能区分 [0, 1] 归一化和 [0, 255] 像素值；如果某张极暗图正好全图最大值在 0..=2.0 之间且模型本身输出就是 0..=255 范围，就会被误乘 255.0 过曝，不过平时正常文档图很少全黑到这种程度
+///      2. 切片长度前提：循环里直接按 plane_size + i 和 2 * plane_size + i 索引 data，调用前要确保 data.len() >= plane_size * 3，否则会触发越界 panic
+fn postprocess(
+    // 输入 data 是 CHW 布局：
+    //  0..plane_size 是 R 通道，
+    //  plane_size..2*plane_size 是 G 通道，
+    //  2*plane_size..3*plane_size 是 B 通道
+    data: &[f32],
+    width: u32, height: u32) -> RgbImage {
+    // 计算单通道像素数与分配目标缓冲区
     let w = width as usize;
     let h = height as usize;
+    // plane_size 是单个颜色通道的像素总数（宽 × 高）
     let plane_size = w * h;
+    // raw 预分配了 plane_size * 3 字节的 u8 数组，用来存放最终 R, G, B 三个通道交错排列的像素数据
     let mut raw = vec![0u8; plane_size * 3];
 
+    // 自动判断数值范围并决定缩放倍率 scale
+    // 先遍历 data 找出最大值 max_val（初始种子为 0.0）
     let max_val = data.iter().copied().fold(0.0f32, f32::max);
+    // 如果模型输出在 [0.0, 1.0] 或类似归一化区间（max_val <= 2.0），说明需要乘以 255.0 映射回 0..=255 灰度/色彩范围；如果模型输出本身就已经是 0..=255 量级（max_val > 2.0），则 scale 取 1.0 不再放大
     let scale = if max_val <= 2.0 { 255.0 } else { 1.0 };
 
+    // 从 CHW 平面重排为 HWC 字节并钳制到 0..=255
+    // 输出 raw 是 HWC 布局：第 i 个像素的 R、G、B 依次放在 i * 3、i * 3 + 1、i * 3 + 2
+    // 乘上 scale 后用 .round() 四舍五入，再用 .clamp(0.0, 255.0) 把越界值卡在 0.0 到 255.0 之间，最后转成 u8
     for i in 0..plane_size {
         raw[i * 3] = (data[i] * scale).round().clamp(0.0, 255.0) as u8;
         raw[i * 3 + 1] = (data[plane_size + i] * scale).round().clamp(0.0, 255.0) as u8;
         raw[i * 3 + 2] = (data[2 * plane_size + i] * scale).round().clamp(0.0, 255.0) as u8;
     }
 
+    // 构造 RgbImage
+    // 因为 raw 的长度刚好是 width * height * 3，RgbImage::from_raw 可以零拷贝直接接管这块缓冲区生成 RgbImage
     RgbImage::from_raw(width, height, raw).expect("postprocess 图像缓冲区尺寸匹配")
 }
