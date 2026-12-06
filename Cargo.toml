@@ -18,7 +18,8 @@ ort = { version = "2.0.0-rc.9", features = ["download-binaries","nnapi", "xnnpac
 [target.'cfg(target_os = "windows")'.dependencies]
 ort = { version = "2.0.0-rc.9", features = ["download-binaries","cuda","directml"] }
 [target.'cfg(target_os = "linux")'.dependencies]
-ort = { version = "2.0.0-rc.9", features = ["download-binaries","cuda"] }
+ort = { version = "2.0.0-rc.9", features = ["load-dynamic", "cuda", "rocm"] }
+
 [lib]
 name = "vocab_imageprep"
 crate-type = ["rlib"]
