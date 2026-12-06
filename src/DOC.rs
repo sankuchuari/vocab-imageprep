@@ -122,22 +122,19 @@ fn attach_platform_providers(
     }
 
 
-    // 除 macOS Apple Silicon 外的其他平台/架构
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    // 2. Windows x86_64（DirectML 兼容 AMD/Intel/NVIDIA 显卡，CUDA 针对 N 卡进一步加速）
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        // 初始化 let mut eps = Vec::new()
-        let mut eps = Vec::new();
-        // 在 windows + x86_64 下按顺序推入 DirectML 与 CUDA
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            eps.push(DirectML::default().build());
-            eps.push(CUDA::default().build());
-        }
-        // 在 linux + x86_64 下推入 CUDA
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        {
-            eps.push(CUDA::default().build());
-        }
+        eps.push(DirectML::default().build());
+        eps.push(CUDA::default().build());
+    }
+
+    // 3. Linux x86_64（动态加载模式下同时注册 CUDA 与 ROCm，未命中的后端会自动跳过）
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        eps.push(CUDA::default().build());
+        eps.push(ROCm::default().build());
+    }
 
         // iOS（真机为 aarch64，模拟器可能是 x86_64 或 aarch64）
         #[cfg(all(target_os = "ios", any(target_arch = "aarch64", target_arch = "x86_64")))]
