@@ -353,7 +353,7 @@ fn try_build_gpu_session(
 /// 执行步骤：1. 创建 Session::builder(env)，设置 GraphOptimizationLevel::Level3 与 with_intra_threads(intra_threads)。
 ///         2. 调用 commit_from_memory(UVDOC_MODEL_BYTES) 加载模型；若失败，返回带模型字节大小和线程数的 anyhow::Error 向上抛出
 fn build_cpu_session(
-    env: &ort::environment::Environment,
+    env: &Environment,
     intra_threads: usize,
 ) -> Result<Session> {
     Session::builder(env)
