@@ -104,8 +104,11 @@ fn should_prefer_gpu() -> bool {
 fn attach_platform_providers(
     mut builder: ort::session::builder::SessionBuilder,
 ) -> Result<ort::session::builder::SessionBuilder> {
-    // macOS ARM（Apple Silicon）
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    // 1. Apple 生态（macOS 与 iOS，支持 Apple Silicon 与 Intel Mac / 模拟器）
+    #[cfg(all(
+        any(target_os = "macos", target_os = "ios"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     {
         // 构造包含 CoreML::default().build() 的 Vec<ExecutionProviderDispatch>
         // :default().build() 造出了一张“EP 配置单 / 调度描述”（ExecutionProviderDispatch），并把它放进 eps: Vec<ExecutionProviderDispatch> 里
