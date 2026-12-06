@@ -47,7 +47,11 @@ pub fn warmup() -> Result<()> {
 /// 全局初始化并获取唯一的 ONNX Runtime Environment 引用
 /// 在创建任何 Session 之前必须先调用此函数（`attach_platform_providers` 内部已自动调用，
 /// 上层应用也可在启动阶段显式调用以提前暴露动态库缺失错误）。
-pub fn init_ort_runtime() -> Result<()> {
+pub fn get_ort_env() -> Result<&'static Environment> {
+    if let Some(env) = ORT_ENV.get() {
+        return Ok(env);
+    }
+
     #[cfg(target_os = "linux")]
     {
         linux_loader::ensure_initialized()?;
