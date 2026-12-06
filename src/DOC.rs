@@ -360,16 +360,8 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>> {
         return Ok(session);
     }
 
-    // 确保 Linux 已通过 init_form 加载 .so 动态库，且全局环境已注册
-    init_ort_runtime()?;
-
-    // 初始化 ONNX Runtime 环境（ort::init()）
-    let env = ort::init()
-        //创建并构建 ort 运行时环境，命名为 "uvdoc"
-        .with_name("uvdoc")
-        .build()
-        // 使用 .map_err(...) 将底层错误转换为带中文说明的 anyhow 错误并提前返回
-        .map_err(|e| anyhow!("初始化 ONNX Runtime 环境失败: {e}"))?;
+    // 整个进程唯一一次初始化并获取 Environment
+    let env = get_ort_env()?;
 
     // 通过算子内部线程数解析判断应配置的线程数
     let intra_threads = resolve_intra_threads();
