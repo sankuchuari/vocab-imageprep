@@ -293,6 +293,7 @@ fn try_build_gpu_session(
         .map_err(|e| anyhow!("设置线程数（intra_threads={intra_threads}）失败: {e}"))?;
 
     // 按平台与架构挂载 Execution Provider（EP）
+    // 注意：编译环境为Linux时，在 attach_platform_providers 内部，编译器通过 #[cfg(all(target_os = "linux", target_arch = "x86_64"))] 命中 Linux 分支，往这个 builder 里塞入 CUDA 和 ROCm 的执行提供者配置，然后返回配置好的 builder 给第 290 行去加载模型
     let mut builder = match attach_platform_providers(builder) {
         // GPU EP挂载成功，得到SessionBuilder
         Ok(b) => b,
