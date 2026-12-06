@@ -146,6 +146,15 @@ fn attach_platform_providers(
         eps.push(NNAPI::default().build());
         eps.push(XNNPACK::default().build());
     }
+
+    if eps.is_empty() {
+        return Ok(builder);
+    }
+
+    builder.with_execution_providers(eps).map_err(|err| {
+        eprintln!("警告：挂载硬件加速 EP 失败，交由上层回退 CPU: {err}");
+        anyhow!("挂载硬件加速 EP 失败: {err}")
+    })
 }
 
 /// Linux 专属：动态库（`load-dynamic`）路径解析与硬件自动探测模块
