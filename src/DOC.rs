@@ -302,16 +302,6 @@ mod linux_loader {
 }
 
 
-        ort::init_from(&dylib_path)
-            .with_context(|| format!("Android 加载 ONNX Runtime 动态库失败 ({dylib_path})"))?
-            .with_name("uvdoc")
-            .build()
-            .context("提交 Android ONNX Runtime 全局环境失败")?;
-
-        let _ = ORT_INITIALIZED.set(());
-        Ok(())
-    }
-}
 #[cfg(target_os = "android")]
 fn android_api_level() -> i32 {
     std::process::Command::new("getprop")
