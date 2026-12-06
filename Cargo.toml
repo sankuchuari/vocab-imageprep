@@ -9,8 +9,12 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
 image = "0.25"
-ort = { version = "2.0.0-rc.9", features = ["download-binaries"] }
-
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "2.0.0-rc.9", features = ["download-binaries","coreml"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "2.0.0-rc.9", features = ["download-binaries","cuda","directml"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+ort = { version = "2.0.0-rc.9", features = ["download-binaries","cuda"] }
 [lib]
 name = "vocab_imageprep"
 crate-type = ["rlib"]
