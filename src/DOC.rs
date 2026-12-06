@@ -11,15 +11,6 @@ use ort::{
     value::Tensor,
     ep::ExecutionProviderDispatch,
 };
-
-//根据编译环境解注
-// macOS ARM（Apple Silicon）
-// use ort::ep::CoreML;
-// NVIDIA
-// use ort::ep::CUDA;
-//DirectX 12
-// use ort::ep::DirectML;
-
 use std::{
     fs,
     path::Path,
