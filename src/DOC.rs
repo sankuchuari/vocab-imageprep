@@ -44,7 +44,7 @@ pub fn warmup() -> Result<()> {
     get_or_init_session().map(|_| ())
 }
 
-/// 全局初始化 ONNX Runtime 环境（幂等操作，可安全多次调用）
+/// 全局初始化并获取唯一的 ONNX Runtime Environment 引用
 /// 在创建任何 Session 之前必须先调用此函数（`attach_platform_providers` 内部已自动调用，
 /// 上层应用也可在启动阶段显式调用以提前暴露动态库缺失错误）。
 pub fn init_ort_runtime() -> Result<()> {
