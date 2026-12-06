@@ -282,6 +282,7 @@ fn try_build_gpu_session(
 
     // 配置并构建 Session（Session::builder(&env)）
     // 创建构建器：基于传入的env (get_or_init_session 中创建) 初始化 SessionBuilder
+    // 注意：编译环境为Linux时，由于在 Linux 下开启了 "load-dynamic" 特性，Session::builder(env) 内部不会去寻找编译期静态链接的符号，而是直接从第一步加载好的全局动态库函数表里调用 CreateSessionOptions 创建出 SessionBuilder
     let builder = Session::builder(env)
         .map_err(|e| anyhow!("创建 GPU SessionBuilder 失败: {e}"))?
         // 开启最高图优化：设置 GraphOptimizationLevel::Level3，让 ONNX Runtime 在加载时对计算图做更激进的算子融合与优化（换取更快的推理速度，首次初始化会多花一点时间）
