@@ -57,8 +57,8 @@ pub fn init_ort_runtime() -> Result<()> {
     {
         android_loader::ensure_initialized()?;
     }
-
-    #[cfg(not(target_os = "linux"))]
+    
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let _ = ort::init().with_name("uvdoc").build();
     }
