@@ -74,9 +74,10 @@ pub fn get_ort_env() -> Result<&'static Environment> {
     };
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = ort::init().with_name("uvdoc").build();
-    }
+    let env = ort::init()
+        .with_name("uvdoc")
+        .build()
+        .map_err(|e| anyhow!("初始化 ONNX Runtime 环境失败: {e}"))?;
 
     Ok(())
 }
