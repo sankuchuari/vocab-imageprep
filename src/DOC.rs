@@ -9,6 +9,7 @@ use ort::{
     inputs,
     session::{Session, builder::GraphOptimizationLevel},
     value::Tensor,
+    ep::ExecutionProviderDispatch,
 };
 
 //根据编译环境解注
