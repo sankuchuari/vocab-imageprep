@@ -70,7 +70,7 @@ pub fn init_ort_runtime() -> Result<()> {
 /// 描述：算子内部线程数解析
 /// 作用：决定 ONNX Runtime 单个算子内部最多使用几个线程，默认返回 8，同时支持用环境变量 UVDOC_INTRA_THREADS 覆盖
 fn resolve_intra_threads() -> usize {
-    // 初始化默认线程，区分移动端与桌面端
+    // 初始化默认线程数，区分移动端与桌面端
     let default_threads = if cfg!(any(target_os = "android", target_os = "ios")) {
         4 // 移动端通常 4 线程（匹配大核数量）推理速度最快且省电
     } else {
