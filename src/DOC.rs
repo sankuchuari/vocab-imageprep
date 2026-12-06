@@ -147,8 +147,14 @@ fn attach_platform_providers(
         any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")
     ))]
     {
-        // 优先尝试系统级 NNAPI 调度 GPU/NPU，失败或不支持的算子由 XNNPACK 接管
-        eps.push(NNAPI::default().build());
+        // 读取系统 API Level（ro.build.version.sdk），仅在 Android 10 (API 29) 及以上启用 NNAPI
+        if android_api_level() >= 29 {
+            eps.push(
+                NNAPI::default()
+                    .build(),
+            );
+        }
+        // XNNPACK 针对 ARM NEON 做了深度汇编优化，作为主力或兜底均非常快
         eps.push(XNNPACK::default().build());
     }
 
