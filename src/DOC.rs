@@ -109,7 +109,9 @@ fn attach_platform_providers(
     // 通过系统的 dlopen 把 environment/linux-x64-{cuda|rocm|cpu}/libonnxruntime.so 里的 C 函数指针表（OrtApi）加载进内存
     // 把这张函数指针表和名为 "uvdoc" 的全局单例绑定，存入 ort 内部的全局静态状态中
     init_ort_runtime()?;
-    
+
+    let mut eps: Vec<ExecutionProviderDispatch> = Vec::new();
+
     // 1. Apple 生态（macOS 与 iOS，支持 Apple Silicon 与 Intel Mac / 模拟器）
     #[cfg(all(
         any(target_os = "macos", target_os = "ios"),
