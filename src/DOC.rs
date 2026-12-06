@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
 use image::{
+    ColorType, GrayImage, ImageEncoder, RgbImage,
     codecs::jpeg::JpegEncoder,
     imageops::{self, FilterType},
     ColorType, GrayImage, ImageEncoder, RgbImage,
