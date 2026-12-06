@@ -74,6 +74,12 @@ fn should_prefer_gpu() -> bool {
 /// 函数说明
 /// 描述：按平台与架构挂载 Execution Provider（EP）
 /// 作用：根据目标操作系统与 CPU 架构把对应的 Execution Provider（EP）收集进 Vec 后，尽量单次调用 builder.with_execution_providers(eps) 挂载，避免多次调用互相覆盖；挂载失败返回 Err 交由上层回退 CPU
+/// 补充：对于CoreML/CUDA/DirectML::default().build()
+///             第一步- ::default() —— 返回一个“默认配置结构体”
+///             CoreML、CUDA、DirectML 各自实现了标准库的 Default trait 调用 ::default() 时，函数会在内部填好一组默认参数，然后直接返回一个配置结构体实例，这一步一般只是在内存里组装配置值，通常不会失败，也不加载显卡驱动
+///             第二步- .build() —— 返回一个“可挂载的执行提供者调度器”
+///             它的职责是把刚才那份配置打包成 ort 统一认识的执行提供者调度对象（也就是ExecutionProviderDispatch）
+///             .build() 在这里直接返回的是 ExecutionProviderDispatch 值本身（而不是 Result<ExecutionProviderDispatch>）
 fn attach_platform_providers(
     mut builder: ort::session::builder::SessionBuilder,
 ) -> Result<ort::session::builder::SessionBuilder> {
