@@ -12,7 +12,7 @@ use ort::{
 
 //根据编译环境解注
 // macOS ARM（Apple Silicon）
-//use ort::ep::CoreML;
+// use ort::ep::CoreML;
 // NVIDIA
 // use ort::ep::CUDA;
 //DirectX 12
