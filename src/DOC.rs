@@ -237,7 +237,7 @@ mod linux_loader {
     /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`
     /// 2. 可执行文件同级目录下的 `./libonnxruntime.so`（适用于生产打包分发）
     /// 3. 开发环境 `environment/linux-x64-{cuda|rocm|cpu}/libonnxruntime.so`（根据本机显卡自动选择）
-    fn resolve_ort_dylib_path() -> PathBuf {
+    pub(crate) fn resolve_ort_dylib_path() -> PathBuf {
         // 1. 环境变量优先
         if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
             let p = PathBuf::from(env_path);
