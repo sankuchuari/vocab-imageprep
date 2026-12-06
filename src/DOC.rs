@@ -44,6 +44,23 @@ pub fn warmup() -> Result<()> {
     get_or_init_session().map(|_| ())
 }
 
+/// 全局初始化 ONNX Runtime 环境（幂等操作，可安全多次调用）
+/// 在创建任何 Session 之前必须先调用此函数（`attach_platform_providers` 内部已自动调用，
+/// 上层应用也可在启动阶段显式调用以提前暴露动态库缺失错误）。
+pub fn init_ort_runtime() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_loader::ensure_initialized()?;
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ort::init().with_name("uvdoc").build();
+    }
+
+    Ok(())
+}
+
 /// 函数说明
 /// 描述：算子内部线程数解析
 /// 作用：决定 ONNX Runtime 单个算子内部最多使用几个线程，默认返回 8，同时支持用环境变量 UVDOC_INTRA_THREADS 覆盖
