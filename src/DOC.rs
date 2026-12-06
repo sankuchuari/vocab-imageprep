@@ -386,6 +386,9 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>> {
         return Ok(session);
     }
 
+    // 确保 Linux 已通过 init_form 加载 .so 动态库，且全局环境已注册
+    init_ort_runtime()?;
+
     // 初始化 ONNX Runtime 环境（ort::init()）
     let env = ort::init()
         //创建并构建 ort 运行时环境，命名为 "uvdoc"
