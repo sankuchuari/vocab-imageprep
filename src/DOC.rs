@@ -277,6 +277,41 @@ mod linux_loader {
     }
 }
 
+#[cfg(target_os = "android")]
+mod android_loader {
+    use anyhow::{Context, Result};
+    use std::sync::{Mutex, OnceLock};
+
+    static ORT_INIT_LOCK: Mutex<()> = Mutex::new(());
+    static ORT_INITIALIZED: OnceLock<()> = OnceLock::new();
+
+    pub fn ensure_initialized() -> Result<()> {
+        if ORT_INITIALIZED.get().is_some() {
+            return Ok(());
+        }
+        let _guard = ORT_INIT_LOCK
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Android ORT 初始化锁中毒"))?;
+        if ORT_INITIALIZED.get().is_some() {
+            return Ok(());
+        }
+
+        // 优先读取显式环境变量，默认直接交由 Android 系统 linker 从 nativeLibraryDir 加载
+        let dylib_path = std::env::var("ORT_DYLIB_PATH")
+            .unwrap_or_else(|_| "libonnxruntime.so".to_string());
+
+        ort::init_from(&dylib_path)
+            .with_context(|| format!("Android 加载 ONNX Runtime 动态库失败 ({dylib_path})"))?
+            .with_name("uvdoc")
+            .build()
+            .context("提交 Android ONNX Runtime 全局环境失败")?;
+
+        let _ = ORT_INITIALIZED.set(());
+        Ok(())
+    }
+}
+
+
 /// 函数说明
 /// 描述：尝试构建 GPU 版 Session
 /// 作用：在允许尝试 GPU 的前提下，配置 SessionBuilder、挂载平台 EP，并尝试从内存字节流 UVDOC_MODEL_BYTES 加载模型；只要中间任何一步没走通，就打印警告并返回 Ok(None) 交给外层回退 CPU，不让整个流程崩掉
