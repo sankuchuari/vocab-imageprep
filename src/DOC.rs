@@ -306,7 +306,7 @@ mod linux_loader {
 /// 特性：1. 编译环境为Linux时，由于在 Linux 下开启了 "load-dynamic" 特性，Session::builder(env) 内部不会去寻找编译期静态链接的符号，而是直接从第一步加载好的全局动态库函数表里调用 CreateSessionOptions 创建出 SessionBuilder
 ///      2. 编译环境为Linux时，在 attach_platform_providers 内部，编译器通过 #[cfg(all(target_os = "linux", target_arch = "x86_64"))] 命中 Linux 分支，往这个 builder 里塞入 CUDA 和 ROCm 的执行提供者配置，然后返回配置好的 builder 给第 290 行去加载模型
 fn try_build_gpu_session(
-    env: &ort::environment::Environment,
+    env: &Environment,
     intra_threads: usize,
 ) -> Result<Option<Session>> {
     // 是否GPU优先，若为false，直接返回None走CPU处理
