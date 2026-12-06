@@ -3,7 +3,6 @@ use image::{
     ColorType, GrayImage, ImageEncoder, RgbImage,
     codecs::jpeg::JpegEncoder,
     imageops::{self, FilterType},
-    ColorType, GrayImage, ImageEncoder, RgbImage,
 };
 use ort::{
     inputs,
