@@ -79,7 +79,7 @@ pub fn get_ort_env() -> Result<&'static Environment> {
         .build()
         .map_err(|e| anyhow!("初始化 ONNX Runtime 环境失败: {e}"))?;
 
-    Ok(())
+    Ok(ORT_ENV.get_or_init(|| env))
 }
 
 /// 函数说明
