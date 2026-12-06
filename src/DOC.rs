@@ -9,11 +9,15 @@ use ort::{
     session::{builder::GraphOptimizationLevel, Session},
     value::Tensor,
 };
+use ort::ep::CoreML;
+// use ort::ep::CUDA;
+// use ort::ep::DirectML;
 use std::{
     fs,
     path::Path,
     sync::{Mutex, OnceLock},
 };
+use ort::ep::ExecutionProviderDispatch;
 
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
 
@@ -30,25 +34,213 @@ pub fn warmup() -> Result<()> {
     get_or_init_session().map(|_| ())
 }
 
+/// 函数说明
+/// 描述：算子内部线程数解析
+/// 作用：决定 ONNX Runtime 单个算子内部最多使用几个线程，默认返回 8，同时支持用环境变量 UVDOC_INTRA_THREADS 覆盖
+fn resolve_intra_threads() -> usize {
+    // 读取环境变量 UVDOC_INTRA_THREADS，成功则转为 Option<String>，否则得到 None 并在末尾 .unwrap_or(8) 回退为 8
+    std::env::var("UVDOC_INTRA_THREADS")
+        // 转为 Option<String>
+        .ok()
+        //去掉前后空白（.trim()）并尝试解析为 usize
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        //限制合法范围为 1..=64（.filter(|&n| (1..=64).contains(&n))），写 0、负数、超大数或非数字都会被过滤掉，最终安全回退到 8
+        .filter(|&n| (1..=64).contains(&n))
+        // 回退为 8
+        .unwrap_or(8)
+}
+
+/// 函数说明
+/// 描述：是否尝试走 GPU 的开关判断
+/// 作用：读取环境变量 UVDOC_DISABLE_GPU，决定是否尝试走 GPU 路线，默认返回 true。
+fn should_prefer_gpu() -> bool {
+    match std::env::var("UVDOC_DISABLE_GPU") {
+        // 设置了该变量时，去掉前后空白并转成小写，匹配 "1"、"true"、"yes"、"on" 任一项则返回 false（禁用 GPU 尝试，直接走 CPU）；其他值返回 true
+        Ok(val) => !matches!(
+            val.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        // 未设置 UVDOC_DISABLE_GPU 时，返回 true（优先尝试 GPU）
+        Err(_) => true,
+    }
+}
+
+/// 函数说明
+/// 描述：按平台与架构挂载 Execution Provider（EP）
+/// 作用：根据目标操作系统与 CPU 架构把对应的 Execution Provider（EP）收集进 Vec 后，尽量单次调用 builder.with_execution_providers(eps) 挂载，避免多次调用互相覆盖；挂载失败返回 Err 交由上层回退 CPU
+fn attach_platform_providers(
+    mut builder: ort::session::builder::SessionBuilder,
+) -> Result<ort::session::builder::SessionBuilder> {
+    // macOS ARM（Apple Silicon）
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        // 构造包含 CoreML::default().build() 的 Vec<ExecutionProviderDispatch>
+        // :default().build() 造出了一张“EP 配置单 / 调度描述”（ExecutionProviderDispatch），并把它放进 eps: Vec<ExecutionProviderDispatch> 里
+        let eps: Vec<ExecutionProviderDispatch> = vec![
+            // 第一步- ::default() —— 返回一个“默认配置结构体”
+            // CoreML、CUDA、DirectML 各自实现了标准库的 Default trait 调用 ::default() 时，函数会在内部填好一组默认参数，然后直接返回一个配置结构体实例，这一步一般只是在内存里组装配置值，通常不会失败，也不加载显卡驱动
+            // 第二步- .build() —— 返回一个“可挂载的执行提供者调度器”
+            // 它的职责是把刚才那份配置打包成 ort 统一认识的执行提供者调度对象（也就是ExecutionProviderDispatch）
+            // .build() 在这里直接返回的是 ExecutionProviderDispatch 值本身（而不是 Result<ExecutionProviderDispatch>）
+            CoreML::default().build()
+        ];
+        if !eps.is_empty() {
+            // 非空时调用 builder.with_execution_providers(eps)
+            //  builder.with_execution_providers(eps) 把这份列表（eps: Vec<ExecutionProviderDispatch> ）交给了 SessionBuilder
+            let builder = match builder.with_execution_providers(eps) {
+                // 成功则更新 builder
+                Ok(next_builder) => next_builder,
+                // 失败则打印警告并返回 Err(...)
+                Err(err) => {
+                    eprintln!("警告：挂载 CoreML EP 失败，交由上层回退 CPU:: {err}");
+                    return Err(anyhow!("挂载 CoreML EP 失败: {err}"));
+                }
+            };
+            // 成功则返回builder
+            return Ok(builder);
+        }
+        // 未匹配到任何环境时返回默认builder
+        Ok(builder)
+    }
+
+    // 除 macOS Apple Silicon 外的其他平台/架构
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        // 初始化 let mut eps = Vec::new()
+        let mut eps = Vec::new();
+        // 在 windows + x86_64 下按顺序推入 DirectML 与 CUDA
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            eps.push(DirectML::default().build());
+            eps.push(CUDA::default().build());
+        }
+        // 在 linux + x86_64 下推入 CUDA
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            eps.push(CUDA::default().build());
+        }
+
+        // 若 eps 非空则调用 with_execution_providers(eps)，失败打印警告并返回 Err(...)
+        if !eps.is_empty() {
+            let builder = match builder.with_execution_providers(eps) {
+                Ok(configured) => configured,
+                Err(err) => {
+                    eprintln!("警告：挂载 GPU EP 失败，交由上层回退 CPU:: {err}");
+                    return Err(anyhow!("挂载 GPU EP 失败: {err}"));
+                }
+            };
+            // 成功则返回builder
+            return Ok(builder);
+        }
+        // 未匹配到任何环境时返回默认builder
+        Ok(builder)
+    }
+}
+
+/// 函数说明
+/// 描述：尝试构建 GPU 版 Session
+/// 作用：在允许尝试 GPU 的前提下，配置 SessionBuilder、挂载平台 EP，并尝试从内存字节流 UVDOC_MODEL_BYTES 加载模型；只要中间任何一步没走通，就打印警告并返回 Ok(None) 交给外层回退 CPU，不让整个流程崩掉
+fn try_build_gpu_session(
+    env: &ort::environment::Environment,
+    intra_threads: usize,
+) -> Result<Option<Session>> {
+    // 是否GPU优先，若为false，直接返回None走CPU处理
+    if !should_prefer_gpu() {
+        return Ok(None);
+    }
+
+    // 配置并构建 Session（Session::builder(&env)）
+    // 创建构建器：基于传入的于 get_or_init_session 中创建的 env 初始化 SessionBuilder
+    let builder = Session::builder(env)
+        .map_err(|e| anyhow!("创建 GPU SessionBuilder 失败: {e}"))?
+        // 开启最高图优化：设置 GraphOptimizationLevel::Level3，让 ONNX Runtime 在加载时对计算图做更激进的算子融合与优化（换取更快的推理速度，首次初始化会多花一点时间）
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| anyhow!("设置图优化级别失败: {e}"))?
+        // 设置算子内并行线程数
+        .with_intra_threads(intra_threads)
+        .map_err(|e| anyhow!("设置线程数（intra_threads={intra_threads}）失败: {e}"))?;
+
+    // 按平台与架构挂载 Execution Provider（EP）
+    let mut builder = match attach_platform_providers(builder) {
+        // GPU EP挂载成功，得到SessionBuilder
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("警告：GPU EP 配置未生效，自动回退至 CPU: {err}");
+            return Ok(None);
+        }
+    };
+
+    // 从内存字节加载模型：.commit_from_memory(UVDOC_MODEL_BYTES) 直接从编译期嵌入的 UVDOC_MODEL_BYTES（include_bytes!("../models/uvdoc.onnx")）读取模型权重并生成 Session，无需运行时再从外部存储设备读 .onnx 文件
+    match builder.commit_from_memory(UVDOC_MODEL_BYTES) {
+        Ok(session) => Ok(Some(session)),
+        Err(err) => {
+            eprintln!("警告：GPU Session 加载失败，自动回退至 CPU: {err}");
+            Ok(None)
+        }
+    }
+}
+
+/// 函数说明
+/// 描述：构建纯 CPU 版 Session
+/// 作用：不挂载额外 GPU EP，直接按默认 CPU 配置与指定 intra_threads 从 UVDOC_MODEL_BYTES 构建 Session，作为 GPU 不可用或被禁用时的兜底路径
+/// 执行步骤：1. 创建 Session::builder(env)，设置 GraphOptimizationLevel::Level3 与 with_intra_threads(intra_threads)。
+///         2. 调用 commit_from_memory(UVDOC_MODEL_BYTES) 加载模型；若失败，返回带模型字节大小和线程数的 anyhow::Error 向上抛出
+fn build_cpu_session(
+    env: &ort::environment::Environment,
+    intra_threads: usize,
+) -> Result<Session> {
+    Session::builder(env)
+        .map_err(|e| anyhow!("创建 CPU SessionBuilder 失败: {e}"))?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| anyhow!("设置图优化级别失败: {e}"))?
+        .with_intra_threads(intra_threads)
+        .map_err(|e| anyhow!("设置线程数（intra_threads={intra_threads}）失败: {e}"))?
+        .commit_from_memory(UVDOC_MODEL_BYTES)
+        .map_err(|e| {
+            anyhow!(
+                "加载内置 ONNX 模型失败（size={} bytes, threads={intra_threads}）: {e}",
+                UVDOC_MODEL_BYTES.len()
+            )
+        })
+}
+
+/// 函数说明：
+/// 描述：懒加载与全局单例缓存入口
+/// 作用：保证整个进程内 uvdoc 的 ONNX Runtime Session 只初始化一次并安全共享（&'static Mutex<Session>）
+/// 返回值：成功时返回 &'static Mutex<Session>（静态生命周期的互斥锁包装的 Session 引用），失败时返回 anyhow::Error
+/// 调用方：被 warmup() 和 doc_main() 调用，确保整个进程内模型只加载一次，多次调用直接复用已初始化好的实例
+/// 函数特性：1.Mutex<Session> 的并发特性：Session 在 doc_main 里需要 &mut session 才能调用 run，所以外层包了一层 Mutex 来保证线程安全；代价是同一时刻只能有一个线程拿着锁做推理，其他线程需要排队等待锁释放
+///         2.初始化失败不会卡死 OnceLock：因为 env 和 session 的构建与 .map_err(...)? 都发生在 get_or_init 之前，如果中途出错会直接返回 Err，不会把半成品或错误状态写入 DOC_SESSION
 fn get_or_init_session() -> Result<&'static Mutex<Session>> {
+    // 检查是否已初始化，若有则直接返回实例
+    // DOC_SESSION 是模块级静态变量 static DOC_SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
+    // OnceLock::get() 是无锁的原子读取：如果之前已经有线程完成过初始化，这里会直接拿到 &'static Mutex<Session> 并立即返回 Ok(session)，跳过后续所有耗时的环境和模型初始化逻辑
     if let Some(session) = DOC_SESSION.get() {
         return Ok(session);
     }
 
+    // 初始化 ONNX Runtime 环境（ort::init()）
     let env = ort::init()
+        //创建并构建 ort 运行时环境，命名为 "uvdoc"
         .with_name("uvdoc")
         .build()
+        // 使用 .map_err(...) 将底层错误转换为带中文说明的 anyhow 错误并提前返回
         .map_err(|e| anyhow!("初始化 ONNX Runtime 环境失败: {e}"))?;
 
-    let session = Session::builder(&env)
-        .map_err(|e| anyhow!("创建 SessionBuilder 失败: {e}"))?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|e| anyhow!("设置图优化级别失败: {e}"))?
-        .with_intra_threads(8)
-        .map_err(|e| anyhow!("设置线程数失败: {e}"))?
-        .commit_from_memory(UVDOC_MODEL_BYTES)
-        .map_err(|e| anyhow!("加载内置 ONNX 模型失败: {e}"))?;
+    // 通过算子内部线程数解析判断应配置的线程数
+    let intra_threads = resolve_intra_threads();
 
+    // 优先尝试 GPU Session，失败或禁用时平滑回退到 CPU Session
+    let session = match try_build_gpu_session(&env, intra_threads)? {
+        // 成功返回Gpu Session
+        Some(gpu_session) => gpu_session,
+        // 未启用 GPU 或 GPU Session 构建失败（返回 None），回退构建 CPU Session
+        None => build_cpu_session(&env, intra_threads)?,
+    };
+
+    // 写入全局单例并返回
+    // 将构建好的 session 包进 Mutex::new(session)，交给 DOC_SESSION.get_or_init(...) 存入全局单例
+    // OnceLock::get_or_init 保证多线程并发首次调用时也只会真正执行一次闭包初始化，最终统一返回 &'static Mutex<Session>
     Ok(DOC_SESSION.get_or_init(|| Mutex::new(session)))
 }
 
