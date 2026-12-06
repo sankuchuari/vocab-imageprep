@@ -136,35 +136,15 @@ fn attach_platform_providers(
         eps.push(ROCm::default().build());
     }
 
-        // iOS（真机为 aarch64，模拟器可能是 x86_64 或 aarch64）
-        #[cfg(all(target_os = "ios", any(target_arch = "aarch64", target_arch = "x86_64")))]
-        {
-            eps.push(CoreML::default().build());
-        }
-
-        // Android（真机主流为 aarch64，模拟器常见 x86_64）
-        #[cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))]
-        {
-            // 优先挂载 NNAPI 调用系统级 GPU / NPU 加速
-            eps.push(NNAPI::default().build());
-            // 追加 XNNPACK 作为 ARM/x86 SIMD 高性能 CPU 兜底
-            eps.push(XNNPACK::default().build());
-        }
-
-        // 若 eps 非空则调用 with_execution_providers(eps)，失败打印警告并返回 Err(...)
-        if !eps.is_empty() {
-            let builder = match builder.with_execution_providers(eps) {
-                Ok(configured) => configured,
-                Err(err) => {
-                    eprintln!("警告：挂载 GPU EP 失败，交由上层回退 CPU: {err}");
-                    return Err(anyhow!("挂载 GPU EP 失败: {err}"));
-                }
-            };
-            // 成功则返回builder
-            return Ok(builder);
-        }
-        // 未匹配到任何环境时返回默认builder
-        Ok(builder)
+    // 4. Android（真机 arm64-v8a / armv7 与模拟器 x86_64）
+    #[cfg(all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")
+    ))]
+    {
+        // 优先尝试系统级 NNAPI 调度 GPU/NPU，失败或不支持的算子由 XNNPACK 接管
+        eps.push(NNAPI::default().build());
+        eps.push(XNNPACK::default().build());
     }
 }
 
