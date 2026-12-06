@@ -53,9 +53,14 @@ pub fn get_ort_env() -> Result<&'static Environment> {
     }
 
     #[cfg(target_os = "linux")]
-    {
-        linux_loader::ensure_initialized()?;
-    }
+    let env = {
+        let dylib_path = linux_loader::resolve_ort_dylib_path();
+        ort::init_from(&dylib_path)
+            .with_context(|| format!("加载 Linux ONNX Runtime 动态库失败 ({})", dylib_path.display()))?
+            .with_name("uvdoc")
+            .build()
+            .context("构建 Linux ONNX Runtime 全局环境失败")?
+    };
 
     #[cfg(target_os = "android")]
     {
