@@ -85,8 +85,8 @@ fn resolve_intra_threads() -> usize {
         .and_then(|v| v.trim().parse::<usize>().ok())
         //限制合法范围为 1..=64（.filter(|&n| (1..=64).contains(&n))），写 0、负数、超大数或非数字都会被过滤掉，最终安全回退到 8
         .filter(|&n| (1..=64).contains(&n))
-        // 回退为 8
-        .unwrap_or(8)
+        // 回退为默认线程数
+        .unwrap_or(default_threads)
 }
 
 /// 函数说明
