@@ -158,6 +158,114 @@ fn attach_platform_providers(
     }
 }
 
+/// Linux 专属：动态库（`load-dynamic`）路径解析与硬件自动探测模块
+/// 作用：在 Linux 上实现 ONNX Runtime（ort crate）动态库的按需单次初始化、多级路径回退查找，以及无外部依赖的 GPU 硬件探测
+#[cfg(target_os = "linux")]
+mod linux_loader {
+    use anyhow::{anyhow, Result, Context};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    // 幂等单次初始化（OnceLock）
+    static ORT_INIT_LOCK: Mutex<()> = Mutex::new(());
+    static ORT_INITIALIZED: OnceLock<()> = OnceLock::new();
+
+    /// 特性：1.首次失败时：ORT_INITIALIZED.set(()) 不会执行，下次再调 ensure_initialized() 会重新尝试加载与初始化（比如等文件放好、权限修好或显存释放后再试），不会被“永久锁死”
+    ///      2.初始化成功后：ORT_INITIALIZED.set(()) 写入标记，后续调用直接命中 ORT_INITIALIZED.get().is_some()，开销极低且不再重复初始化
+    ///      3.并发安全：即使两个线程同时首次进入，最坏情况是并发跑一次初始化，随后都会 set(()) 并收敛到已初始化状态
+    pub fn ensure_initialized() -> Result<()> {
+        // 快路径：已成功初始化则直接返回，无需加锁
+        if ORT_INITIALIZED.get().is_some() {
+            return Ok(());
+        }
+        // 慢路径：串行执行加载与全局构建，避免多线程同时撞初始化
+        let _guard = ORT_INIT_LOCK
+            .lock()
+            .map_err(|_| anyhow::anyhow!("ORT 初始化锁中毒"))?;
+        // 拿到锁后二次检查，防止等待期间别的线程刚初始化成功
+        if ORT_INITIALIZED.get().is_some() {
+            return Ok(());
+        }
+
+        let dylib_path = resolve_ort_dylib_path();
+        ort::init_from(&dylib_path)
+            .with_context(|| format!("加载 ONNX Runtime 动态库失败 ({})", dylib_path.display()))?
+            .with_name("uvdoc")
+            .build()
+            .context("提交 ONNX Runtime 全局环境失败")?;
+
+        let _ = ORT_INITIALIZED.set(());
+        Ok(())
+    }
+
+    /// 解析 `libonnxruntime.so` 路径的优先级策略：
+    /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`
+    /// 2. 可执行文件同级目录下的 `./libonnxruntime.so`（适用于生产打包分发）
+    /// 3. 开发环境 `environment/linux-x64-{cuda|rocm|cpu}/libonnxruntime.so`（根据本机显卡自动选择）
+    fn resolve_ort_dylib_path() -> PathBuf {
+        // 1. 环境变量优先
+        if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
+            let p = PathBuf::from(env_path);
+            if p.exists() {
+                return p;
+            }
+        }
+
+
+        // 2. 生产发行包：可执行文件同级目录
+        if let Ok(mut exe_dir) = std::env::current_exe() {
+            exe_dir.pop();
+            let candidate = exe_dir.join("libonnxruntime.so");
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+
+        // 3. 本地开发阶段：自动探测本机显卡并回退到项目内的 environment/ 目录
+        let subdir = detect_linux_gpu_subdir();
+        let dev_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("environment")
+            .join(subdir)
+            .join("libonnxruntime.so");
+
+        if dev_candidate.exists() {
+            return dev_candidate;
+        }
+
+        // 兜底交由系统默认动态链接器路径（如 /usr/lib/libonnxruntime.so）
+        PathBuf::from("libonnxruntime.so")
+    }
+
+    /// 零外部依赖探测 Linux 机器显卡类型（读取 PCI 设备厂商 ID 与设备节点）
+    fn detect_linux_gpu_subdir() -> &'static str {
+        // 检测 NVIDIA 驱动节点或 PCI 厂商 ID (0x10de)
+        if Path::new("/dev/nvidiactl").exists() || has_pci_vendor("0x10de") {
+            return "linux-x64-cuda";
+        }
+        // 检测 AMD ROCm KFD 节点或 PCI 厂商 ID (0x1002)
+        if Path::new("/dev/kfd").exists() || has_pci_vendor("0x1002") {
+            return "linux-x64-rocm";
+        }
+        // 默认回退（linux-x64-cpu）
+        "linux-x64-cpu"
+    }
+
+    fn has_pci_vendor(target_vendor: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let vendor_file = entry.path().join("vendor");
+            if let Ok(content) = std::fs::read_to_string(vendor_file) {
+                if content.trim().eq_ignore_ascii_case(target_vendor) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 /// 函数说明
 /// 描述：尝试构建 GPU 版 Session
 /// 作用：在允许尝试 GPU 的前提下，配置 SessionBuilder、挂载平台 EP，并尝试从内存字节流 UVDOC_MODEL_BYTES 加载模型；只要中间任何一步没走通，就打印警告并返回 Ok(None) 交给外层回退 CPU，不让整个流程崩掉
