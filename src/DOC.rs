@@ -63,10 +63,16 @@ pub fn get_ort_env() -> Result<&'static Environment> {
     };
 
     #[cfg(target_os = "android")]
-    {
-        android_loader::ensure_initialized()?;
-    }
-    
+    let env = {
+        let dylib_path = std::env::var("ORT_DYLIB_PATH")
+            .unwrap_or_else(|_| "libonnxruntime.so".to_string());
+        ort::init_from(&dylib_path)
+            .with_context(|| format!("加载 Android ONNX Runtime 动态库失败 ({dylib_path})"))?
+            .with_name("uvdoc")
+            .build()
+            .context("构建 Android ONNX Runtime 全局环境失败")?
+    };
+
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let _ = ort::init().with_name("uvdoc").build();
