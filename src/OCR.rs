@@ -128,7 +128,11 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 
 /// 将打进 rlib 的模型释放到系统临时目录（若已存在且大小匹配则跳过写入）
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
-    let cache_dir = std::env::temp_dir().join("vocab_imageprep_models");
+    // 拼接 CARGO_PKG_VERSION，每次发版自动隔离目录，彻底杜绝同体积旧模型冲突
+    let cache_dir = std::env::temp_dir().join(format!(
+        "vocab_imageprep_models_v{}",
+        env!("CARGO_PKG_VERSION")
+    ));
     if !cache_dir.exists() {
         fs::create_dir_all(&cache_dir).context("创建临时模型缓存目录失败")?;
     }
