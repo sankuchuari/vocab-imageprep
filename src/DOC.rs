@@ -90,7 +90,10 @@ fn resolve_intra_threads() -> usize {
     let default_threads = if cfg!(any(target_os = "android", target_os = "ios")) {
         4 // 移动端通常 4 线程（匹配大核数量）推理速度最快且省电
     } else {
-        8 // 桌面端保持 8 线程
+        // 桌面端取物理核心数的一半（钳制在 2..=6），避免 ONNX 与 RTen 满核互抢
+        std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 6))
+            .unwrap_or(4)
     };
 
     // 读取环境变量 UVDOC_INTRA_THREADS，成功则转为 Option<String>，否则得到 None 并在末尾 .unwrap_or(8) 回退为 8
