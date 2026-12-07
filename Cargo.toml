@@ -2,8 +2,18 @@
 name = "vocab-imageprep"
 version = "3.1.0"
 edition = "2024"
+description = "基于 UVDoc 与 PP-OCRv6 的跨平台文档矫正与 OCR 预处理引擎"
+repository = "[https://github.com/sankuchuari/vocab_imageprep](https://github.com/sankuchuari/vocab_imageprep)"
+homepage = "[https://github.com/sankuchuari/vocab_imageprep](https://github.com/sankuchuari/vocab_imageprep)"
+documentation = "[https://docs.rs/vocab_imageprep](https://docs.rs/vocab_imageprep)"
 license = "BSD-3-Clause"
 readme = "README.md"
+keywords = ["ocr", "onnx", "image-processing","doc-rectification"]
+categories = ["multimedia::images", "computer-vision"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 rusto-rs = { version = "0.4.1", default-features = false, features = ["rten"] }
