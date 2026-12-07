@@ -187,6 +187,9 @@ impl InferenceQueue {
             return;
         }
 
+        // 任务已成功入队并开始调度（进度 5%）
+        job.observer.on_progress(id, ProcessStage::Queued, 0.05);
+
         // 阶段 1：预热推理引擎（进度 15%）
         job.observer.on_progress(id, ProcessStage::WarmingUp, 0.15);
         if let Err(e) = crate::warmup() {
