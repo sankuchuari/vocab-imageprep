@@ -14,7 +14,48 @@ const OCR_REC_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_rec.rten");
 const OCR_DICT_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_dict.txt");
 
 static CUSTOM_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
-///  在 warmup / ocr_main 前设置模型释放目录（Android 建议传入 context.getCodeCacheDir()）
+/// 函数说明
+/// 描述：内置 OCR 模型文件按需释放与版本隔离缓存
+/// 作用：将编译期通过 `include_bytes!` 嵌入二进制的检测模型、识别模型和字典释放到系统临时目录（`std::env::temp_dir()`），并返回三者的本地文件路径供 `RustO::initialize` 加载
+/// 特性：
+/// 1. 版本目录隔离：缓存目录名拼接 `CARGO_PKG_VERSION`，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存
+/// 2. 原子写入替换：先写入带当前进程 PID 后缀的 `.tmp` 临时文件，写完后再调用 `fs::rename` 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型
+///
+/// # 移动端（Android）部署说明
+/// 在 Android 环境中，默认临时目录可能无写入权限。上层应用无需修改 Rust 接口，只需在首次加载 `.so` 库或调用 `warmup()` / `ocr_main()` 之前，通过 `Os.setenv` 将 `TMPDIR` 指向应用私有缓存目录（如 `codeCacheDir`）即可：
+///
+/// ## Kotlin 调用示例
+/// ```kotlin
+/// import android.app.Application
+/// import android.system.Os
+///
+/// class MyApplication : Application() {
+///     override fun onCreate() {
+///         super.onCreate()
+///         // 必须在 System.loadLibrary("...") 之前执行
+///         Os.setenv("TMPDIR", codeCacheDir.absolutePath, true)
+///     }
+/// }
+/// ```
+///
+/// ## Java 调用示例
+/// ```java
+/// import android.app.Application;
+/// import android.system.Os;
+///
+/// public class MyApplication extends Application {
+///     @Override
+///     public void onCreate() {
+///         super.onCreate();
+///         try {
+///             // 必须在 System.loadLibrary("...") 之前执行
+///             Os.setenv("TMPDIR", getCodeCacheDir().getAbsolutePath(), true);
+///         } catch (Exception e) {
+///             e.printStackTrace();
+///         }
+///     }
+/// }
+/// ```
 pub fn set_model_cache_dir<P: Into<PathBuf>>(dir: P) {
     let _ = CUSTOM_CACHE_DIR.set(dir.into());
 }
