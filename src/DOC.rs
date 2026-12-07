@@ -496,7 +496,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 2. [0]：取列表里的第 0 个（也就是第一个）输入节点。uvdoc.onnx 这种单输入图像矫正模型通常只有一个输入端口，所以直接拿索引 0
     // 3. .name()：读取这个输入节点在 ONNX 计算图里的名称（比如 "input" 或 "image" 之类的字符串切片，通常借用了 session 内部的生命周期）
     // 4. .to_string()：把借来的字符串切片转换成拥有独立所有权的 String 存进 input_name。这样后面 run_inference 传 &str 或 String 时，不会和 session 的可变借用（&mut session）纠缠在一起
-    let input_name = session.inputs()[0].name().to_string();
+    let input_name = guard.inputs()[0].name().to_string();
 
     // 解码原图并计算尺寸
     let orig_img = decode_image_safely(img_bytes)?;
