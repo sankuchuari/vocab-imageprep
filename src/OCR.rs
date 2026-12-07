@@ -78,7 +78,7 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
             let mut blocks = Vec::with_capacity(items.len());
             for item in items {
                 blocks.push(TextBlock {
-                    text: item.text,
+                    text: item.text, // 直接转移 String 所有权，零拷贝
                     confidence: item.score,
                     box_points: item.box_points,
                 });
