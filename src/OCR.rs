@@ -71,9 +71,7 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 
     // 1. 获取全局缓存的 RustO 实例并加锁获取可变守卫
     let ocr_mutex = get_or_init_ocr()?;
-    let mut ocr = ocr_mutex
-        .lock()
-        .map_err(|e| anyhow!("获取 OCR 实例锁失败: {e}"))?;
+    let mut ocr = ocr_mutex.lock();
 
     // 2. 定制推理参数：关闭上游已处理的步骤，并过滤低置信度杂点框以减少无效 rec 识别次数
     let options = OcrRunOptions {
