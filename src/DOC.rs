@@ -514,10 +514,12 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
 
     // 执行推理并直接输出单通道灰度图（省去 3 通道 RgbImage 分配与全图遍历）
-    let mut gray_img = match run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h) {
-        Ok((out_data, out_w, out_h)) => postprocess_to_gray(&out_data, out_w, out_h)?,
-        Err(_) => {
-            // 失败后判断是否为竖图
+    let mut gray_img = match run_inference_to_gray(&mut guard, &input_name, &orig_img, opt_w, opt_h) {
+        Ok(img) => img,
+        Err(primary_err) => {
+            eprintln!(
+                "警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理"
+            );
             let is_portrait = orig_h > orig_w;
             // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则直接转移 orig_img 所有权为 working
             let working = if is_portrait {
