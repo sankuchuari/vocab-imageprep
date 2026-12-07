@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./assets/logo.png" width="200" height="200" alt="vocab-imageprep logo" />
+
 # vocab-imageprep
 
 **基于 Rust 构建的跨平台端到端文档曲面矫正与轻量级 OCR 文字识别引擎库（`rlib`）**
