@@ -13,7 +13,7 @@ const OCR_REC_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_rec.rten");
 const OCR_DICT_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_dict.txt");
 
 /// 全局单例缓存：RustO OCR 实例
-static OCR_INSTANCE: OnceLock<Mutex<RustO>> = OnceLock::new();
+static OCR_INSTANCE: OnceLock<Result<Mutex<RustO>, String>> = OnceLock::new();
 
 pub fn warmup() -> Result<()> {
     get_or_init_ocr().map(|_| ())
