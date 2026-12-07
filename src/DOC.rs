@@ -265,13 +265,16 @@ mod linux_loader {
 
 #[cfg(target_os = "android")]
 fn android_api_level() -> i32 {
-    std::process::Command::new("getprop")
-        .arg("ro.build.version.sdk")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse::<i32>().ok())
-        .unwrap_or(29) // 获取失败时默认按现代机型处理
+    static API_LEVEL: OnceLock<i32> = OnceLock::new();
+    *API_LEVEL.get_or_init(|| {
+        std::process::Command::new("getprop")
+            .arg("ro.build.version.sdk")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(29)// 获取失败时默认按现代机型处理
+    })
 }
 
 
