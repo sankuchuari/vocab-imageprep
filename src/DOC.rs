@@ -536,7 +536,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     };
 
     // 显式提前释放锁，后续纯 CPU 后处理不阻塞其他线程推理
-    drop(session);
+    drop(guard);
 
     // 仅对单通道灰度图做缩放（计算量与内存开销仅为 RGB 的 1/3）
     if gray_img.dimensions() != (final_w, final_h) {
