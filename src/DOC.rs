@@ -526,7 +526,8 @@ fn postprocess_to_gray(
 
     // 构造 GrayImage
     // 因为 gray_buf 的长度刚好是 width * height，GrayImage::from_raw 可以零拷贝直接接管这块缓冲区生成 GrayImage
-    GrayImage::from_raw(width, height, gray_buf).expect("postprocess_to_gray 缓冲区尺寸匹配")
+    GrayImage::from_raw(width, height, gray_buf)
+        .context("postprocess_to_gray 缓冲区尺寸不匹配")
 }
 
 /// 函数说明
