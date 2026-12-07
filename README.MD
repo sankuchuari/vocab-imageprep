@@ -63,6 +63,19 @@ flowchart LR
         D2["PP-OCRv6 CRNN 文本识别"]
     end
 
+    subgraph Output["📤 输出层"]
+        E1["OcrResponse 结构体"]
+        E2["序列化 JSON 字符串"]
+    end
+
+    A1 --> B1
+    B2 -. 随时中断 .-> B1
+    B1 --> C1 --> C2 --> C3 --> C4
+    C4 -- "零磁盘 I/O 内存直传" --> D1 --> D2
+    D2 --> E1 & E2
+```
+
+---
 ## 🎯 核心特性
 
 |                                              徽章                                             | 特性                         | 说明                                                                                                                                                                                  |
