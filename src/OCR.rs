@@ -59,7 +59,31 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
         .lock()
         .map_err(|e| anyhow!("获取 OCR 实例锁失败: {e}"))?;
 
-    // 2. 直接传入内存 Vec<u8>，彻底跳过临时文件磁盘 I/O
+    // 定制推理参数：过滤低置信度杂点框，减少无效的 rec 识别次数
+    let options = OcrRunOptions {
+        // 1. 彻底关闭上游已完成的冗余模型步骤
+        auto_unwarp: Some(false),
+        layout_reading: Some(false),
+        orientation_detection: Some(false),
+        line_classification: Some(false),
+
+        // 2. 检测前直接限制进入 DBNet 的最大边长
+        pre_detection: Some(PreDetectionOptions {
+            target_max_side: Some(960),
+            ..Default::default()
+        }),
+
+        // 3. 检测后启用 fast 评分模式 + 过滤杂点小框，直接减少 rec 识别次数
+        post_detection: Some(PostDetectionOptions {
+            box_threshold: Some(0.6),
+            score_mode: Some("fast".to_string()),
+            min_side_len: Some(6.0),
+            ..Default::default()
+        }),
+
+        ..Default::default()
+    };
+
     let result = ocr.detect_text(
         &ImageSource::Bytes(processed_img_bytes),
         &OcrRunOptions::default(),
