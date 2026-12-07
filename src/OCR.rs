@@ -74,6 +74,8 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 
     match result {
         DetectTextResult::Structured(items) => {
+            // 预分配容量，避免动态扩容带来的内存重分配
+            let mut blocks = Vec::with_capacity(items.len());
             for item in items {
                 lines.push(item.text.clone());
                 blocks.push(TextBlock {
