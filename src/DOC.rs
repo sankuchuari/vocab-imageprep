@@ -460,6 +460,101 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     fast_enhance_and_compress(&rectified_rgb)
 }
 
+/// 函数说明
+/// 描述：把 ONNX 模型推理输出的浮点张量（&[f32]，按 CHW 通道优先排列）一步完成反归一化、BT.601 整数灰度转换与曝光/对比度 LUT 映射，直接还原为单通道灰度图（GrayImage）
+/// 作用：合并原 postprocess 与灰度调色阶段，避免分配 3 通道 RgbImage 并减少一次全图内存遍历
+/// 特性：1. 启发式 max_val <= 2.0 只是兜底判断：绝大多数情况下确实能区分 [0, 1] 归一化和 [0, 255] 像素值；如果某张极暗图正好全图最大值在 0..=2.0 之间且模型本身输出就是 0..=255 范围，就会被误乘 255.0 过曝，不过平时正常文档图很少全黑到这种程度
+///      2. 切片长度前提：循环里直接按 plane_size + i 和 2 * plane_size + i 索引 data，调用前要确保 data.len() >= plane_size * 3，否则会触发越界 panic
+///      3. 色彩丢失是有意的：这一步直接将三通道合并为单通道灰度并拉伸对比度，适合文档文字识别，但如果是保留彩印/印章/照片细节的场景，需要评估是否合适
+fn postprocess_to_gray(
+    // 输入 data 是 CHW 布局：
+    //  0..plane_size 是 R 通道，
+    //  plane_size..2*plane_size 是 G 通道，
+    //  2*plane_size..3*plane_size 是 B 通道
+    data: &[f32],
+    width: u32,
+    height: u32,
+) -> GrayImage {
+    // 计算单通道像素数与分配单通道目标缓冲区
+    let w = width as usize;
+    let h = height as usize;
+    // plane_size 是单个颜色通道的像素总数（宽 × 高）
+    let plane_size = w * h;
+    // gray_buf 仅分配 plane_size 字节的 u8 数组，直接存放最终单通道灰度像素数据
+    let mut gray_buf = vec![0u8; plane_size];
+
+    // 预计算曝光 + 对比度 256 级查表
+    // 先算好 0..256 每个亮度值经过“曝光增益 1.25 + 对比度 1.25”变换并夹紧到 [0, 1]、再映射回 0..=255 的结果
+    let exposure_gain = 1.25_f32;
+    let contrast = 1.25_f32;
+    let mut lut = [0u8; 256];
+    // 后面几百万个像素直接查数组 lut[luma]，不用每个像素都重复做浮点乘除
+    for i in 0..256 {
+        let val = i as f32 / 255.0;
+        let exposed = (val * exposure_gain - 0.5) * contrast + 0.5;
+        lut[i] = (exposed.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+
+    // 自动判断数值范围并决定缩放倍率 scale
+    // 先遍历 data 找出最大值 max_val（初始种子为 0.0）
+    let max_val = data.iter().copied().fold(0.0f32, f32::max);
+    // 如果模型输出在 [0.0, 1.0] 或类似归一化区间（max_val <= 2.0），说明需要乘以 255.0 映射回 0..=255 范围；如果模型输出本身就已经是 0..=255 量级（max_val > 2.0），则 scale 取 1.0 不再放大
+    let scale = if max_val <= 2.0 { 255.0 } else { 1.0 };
+
+    // 从 CHW 平面直接计算 BT.601 亮度并查表写入 gray_buf
+    // 用权重 77 * R + 150 * G + 29 * B 再右移 8 位（近似 0.299R + 0.587G + 0.114B）快速算亮度索引 luma，立刻用 lut[luma] 填入 gray_buf
+    for i in 0..plane_size {
+        let r = (data[i] * scale).round().clamp(0.0, 255.0) as u32;
+        let g = (data[plane_size + i] * scale).round().clamp(0.0, 255.0) as u32;
+        let b = (data[2 * plane_size + i] * scale).round().clamp(0.0, 255.0) as u32;
+        let luma = ((77 * r + 150 * g + 29 * b) >> 8) as usize;
+        gray_buf[i] = lut[luma];
+    }
+
+    // 构造 GrayImage
+    // 因为 gray_buf 的长度刚好是 width * height，GrayImage::from_raw 可以零拷贝直接接管这块缓冲区生成 GrayImage
+    GrayImage::from_raw(width, height, gray_buf).expect("postprocess_to_gray 缓冲区尺寸匹配")
+}
+
+/// 函数说明
+/// 描述：对单通道灰度图执行温和 3x3 整数边缘锐化，并直接编码为无压缩单通道 BMP 字节流，供下游 OCR 引擎通过 ImageSource::Bytes 读取
+/// 作用：在保持文字边缘清晰度的同时避免过度锐化导致笔画断裂，且零压缩开销、零画质损失
+/// 特性：1. 温和锐化核：内圈像素采用 (center * 8 - neighbors) >> 2（等价于 2 * center - 0.25 * sum(neighbors)），相比强增益核更不易在细小笔画周围产生白边或断裂
+///      2. 无压缩编码：输出单通道 L8 BMP（字节大小约为 width * height + 1078 字节文件头），内存传递时编解码耗时极低
+fn sharpen_and_encode_bmp(gray: &GrayImage) -> Result<Vec<u8>> {
+    let (w, h) = gray.dimensions();
+    let uw = w as usize;
+    let uh = h as usize;
+    let src = gray.as_raw();
+
+    // 极速整数 3x3 边缘锐化
+    // 在内圈像素（避开最外圈 1 像素边界）上，用中心像素 8 倍减去上下左右四邻域之和，再算术右移 2 位（相当于除以 4）并夹紧到 0..=255，让文字边缘更清楚
+    let mut sharp_buf = src.clone();
+    if uw > 2 && uh > 2 {
+        for y in 1..(uh - 1) {
+            let row = y * uw;
+            for x in 1..(uw - 1) {
+                let idx = row + x;
+                let center = src[idx] as i32;
+                let neighbors = src[idx - 1] as i32
+                    + src[idx + 1] as i32
+                    + src[idx - uw] as i32
+                    + src[idx + uw] as i32;
+                let val = (center * 8 - neighbors) >> 2;
+                sharp_buf[idx] = val.clamp(0, 255) as u8;
+            }
+        }
+    }
+
+    // 直接编码为无压缩 BMP 字节流，零压缩开销、零画质损失
+    let mut buf = Vec::with_capacity(uw * uh + 1078);
+    let mut encoder = BmpEncoder::new(&mut buf);
+    encoder
+        .encode(&sharp_buf, w, h, ColorType::L8.into())
+        .map_err(|e| anyhow!("编码 BMP 失败: {e}"))?;
+    Ok(buf)
+}
+
 /// 便捷文件路径入口（桌面端本地调试可直接传入图片路径）
 pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> {
     let img_bytes = fs::read(input_img_path.as_ref()).context("读取输入图片文件失败")?;
