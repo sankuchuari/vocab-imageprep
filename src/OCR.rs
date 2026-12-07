@@ -28,10 +28,7 @@ fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
     let config = InitializeConfig::ppv6(det_path, rec_path, dict_path);
     let ocr = RustO::initialize(config).map_err(|e| anyhow!("OCR 引擎初始化失败: {e:#}"))?;
 
-    match init_res {
-        Ok(mutex) => Ok(mutex),
-        Err(err_msg) => Err(anyhow!("OCR 引擎初始化失败: {err_msg}")),
-    }
+    Ok(OCR_INSTANCE.get_or_init(|| Mutex::new(ocr)))
 }
 
 #[derive(Serialize)]
