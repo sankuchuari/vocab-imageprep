@@ -47,6 +47,12 @@ const MAX_LONG_SIDE: u32 = 1440;
 const NETWORK_STRIDE: u32 = 8;
 /// 最终输出图像默认长边上限（低压缩密度或低对比度图像回退值）
 const OUTPUT_MAX_LONG_SIDE: u32 = 896;
+/// 单张输入图片最大允许压缩体积（32 MB）
+const MAX_INPUT_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+/// 解码阶段允许的最大单边像素上限（防解压炸弹）
+const MAX_DECODE_DIMENSION: u32 = 8192;
+/// 解码阶段允许的最大像素缓冲区分配上限（256 MB）
+const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
 /// 全局单例缓存：ONNX Runtime Environment（单进程严格只允许构建一次）
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
