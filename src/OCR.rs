@@ -100,6 +100,69 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// OCR 文本检测与识别结构化主入口（直接返回 [`OcrResponse`] 结构体，免去调用方二次反序列化）。
+pub fn ocr_main_structured(processed_img_bytes: Vec<u8>) -> Result<OcrResponse> {
+    let start = std::time::Instant::now();
+
+    let ocr_mutex = get_or_init_ocr()?;
+    let mut guard = ocr_mutex.lock();
+
+    let options = OcrRunOptions {
+        auto_unwarp: Some(false),
+        layout_reading: Some(false),
+        orientation_detection: Some(false),
+        line_classification: Some(false),
+        pre_detection: Some(PreDetectionOptions {
+            target_max_side: Some(960),
+            ..Default::default()
+        }),
+        post_detection: Some(PostDetectionOptions {
+            box_threshold: Some(0.6),
+            score_mode: Some("fast".to_string()),
+            min_side_len: Some(6.0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let result = guard.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
+    drop(guard);
+
+    let (full_text, blocks) = match result {
+        DetectTextResult::Structured(items) => {
+            let mut blocks = Vec::with_capacity(items.len());
+            for item in items {
+                blocks.push(TextBlock {
+                    text: item.text,
+                    confidence: item.score,
+                    box_points: item.box_points,
+                });
+            }
+
+            let full_text = blocks
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            (full_text, blocks)
+        }
+        DetectTextResult::Spatial(spatial_text) => (spatial_text, Vec::new()),
+    };
+
+    Ok(OcrResponse {
+        elapsed_ms: start.elapsed().as_millis(),
+        full_text,
+        blocks,
+    })
+}
+
+/// OCR 文本检测与识别主入口（返回序列化后的 JSON 字符串）。
+pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
+    let response = ocr_main_structured(processed_img_bytes)?;
+    serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
+}
+
 
 /// 懒加载与全局单例缓存入口。
 ///
