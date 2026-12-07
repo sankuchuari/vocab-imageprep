@@ -127,6 +127,7 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 }
 
 /// 将打进 rlib 的模型释放到系统临时目录（若已存在且大小匹配则跳过写入）
+/// 路径带上 crate 版本号 + 内容校验，防止模型升级后命中旧缓存
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
     // 拼接 CARGO_PKG_VERSION，每次发版自动隔离目录，彻底杜绝同体积旧模型冲突
     let cache_dir = std::env::temp_dir().join(format!(
