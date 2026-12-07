@@ -2,9 +2,11 @@
 pub mod DOC;
 #[allow(non_snake_case)]
 pub mod OCR;
+mod queue;
 
 pub use DOC::{doc_main, doc_main_from_path};
 pub use OCR::set_model_cache_dir;
+pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskObserver};
 
 use anyhow::Result;
 use std::path::Path;
