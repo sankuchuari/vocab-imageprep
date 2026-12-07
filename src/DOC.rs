@@ -86,6 +86,12 @@ pub fn get_ort_env() -> Result<&'static Environment> {
 
     #[cfg(target_os = "linux")]
     let env = {
+        // 若未显式指定外部 ORT_DYLIB_PATH，且本地开发目录缺失动态库，则自动调用部署脚本补齐
+        if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+            crate::ensure_ort_environment(None)
+                .context("自动部署 ONNX Runtime 原生动态库环境失败")?;
+        }
+
         let dylib_path = linux_loader::resolve_ort_dylib_path()?;
         ort::init_from(&dylib_path)
             .with_context(|| {
