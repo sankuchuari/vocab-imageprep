@@ -155,7 +155,7 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
         .cloned()
         .unwrap_or_else(std::env::temp_dir);
     // 拼接 crate 版本号构建隔离缓存目录
-    let cache_dir = std::env::temp_dir().join(format!(
+    let cache_dir = base_dir.join(format!(
         "vocab_imageprep_models_v{}",
         env!("CARGO_PKG_VERSION")
     ));
