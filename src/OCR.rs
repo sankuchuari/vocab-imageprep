@@ -85,6 +85,12 @@ pub fn warmup() -> Result<()> {
     get_or_init_ocr().map(|_| ())
 }
 
+/// 查询 OCR 推理引擎是否已完成初始化预热
+pub(crate) fn is_warmed_up() -> bool {
+    OCR_INSTANCE.get().is_some()
+}
+
+
 /// 懒加载与全局单例缓存入口。
 ///
 /// # 作用
