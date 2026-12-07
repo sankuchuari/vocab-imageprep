@@ -90,6 +90,16 @@ pub(crate) fn is_warmed_up() -> bool {
     OCR_INSTANCE.get().is_some()
 }
 
+/// 计算字节切片的 64 位 FNV-1a 内容指纹（零外部依赖，用于校验缓存模型完整性）
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 
 /// 懒加载与全局单例缓存入口。
 ///
