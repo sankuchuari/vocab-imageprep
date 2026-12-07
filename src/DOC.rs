@@ -583,6 +583,57 @@ fn compute_optimal_size(orig_w: u32, orig_h: u32) -> (usize, usize) {
     (align(orig_w as f32 * scale), align(orig_h as f32 * scale))
 }
 
+/// 函数说明
+/// 描述：根据原图分辨率、输入字节压缩密度及边缘对比度，动态决定输出长边上限
+fn compute_quality_aware_output_size(
+    orig_img: &RgbImage,
+    raw_bytes_len: usize,
+) -> (u32, u32) {
+    let (orig_w, orig_h) = orig_img.dimensions();
+
+    // 1. 计算输入压缩密度（Bytes per Megapixel，每百万像素字节数）
+    let megapixels = (orig_w as f64 * orig_h as f64).max(1.0) / 1_000_000.0;
+    let bytes_per_mp = raw_bytes_len as f64 / megapixels;
+
+    // 2. 快速采样评估图像局部对比度/锐度（每 4 个像素抽样一次，耗时 < 0.2ms）
+    let raw = orig_img.as_raw();
+    let w = orig_w as usize;
+    let h = orig_h as usize;
+    let mut grad_sum: u64 = 0;
+    let mut sample_count: u64 = 0;
+
+    if w > 8 && h > 8 {
+        for y in (2..h - 2).step_by(4) {
+            let row = y * w * 3;
+            for x in (2..w - 2).step_by(4) {
+                let idx = row + x * 3;
+                // 近似亮度差（只看绿色通道即可代表主要亮度梯度）
+                let c = raw[idx + 1] as i32;
+                let right = raw[idx + 3 + 1] as i32;
+                let down = raw[idx + w * 3 + 1] as i32;
+                grad_sum += ((c - right).abs() + (c - down).abs()) as u64;
+                sample_count += 1;
+            }
+        }
+    }
+    let avg_gradient = if sample_count > 0 {
+        grad_sum as f64 / sample_count as f64
+    } else {
+        0.0
+    };
+
+    // 3. 综合决策目标长边上限：
+    let adaptive_max_long = if bytes_per_mp >= 120_000.0 && avg_gradient >= 14.0 {
+        768
+    } else if bytes_per_mp >= 60_000.0 && avg_gradient >= 8.0 {
+        832
+    } else {
+        OUTPUT_MAX_LONG_SIDE // 896
+    };
+
+    compute_target_output_size(orig_w, orig_h, adaptive_max_long)
+}
+
 fn run_inference(
     session: &mut Session,
     input_name: &str,
