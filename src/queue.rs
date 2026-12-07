@@ -239,3 +239,59 @@ impl InferenceQueue {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use parking_lot::Mutex;
+
+    struct TestObserver {
+        stages: Arc<Mutex<Vec<ProcessStage>>>,
+        finished_tx: mpsc::Sender<Result<String>>,
+    }
+
+    impl TaskObserver for TestObserver {
+        fn on_progress(&mut self, _task_id: TaskId, stage: ProcessStage, _progress: f32) {
+            self.stages.lock().push(stage);
+        }
+
+        fn on_finished(&mut self, _task_id: TaskId, result: Result<String>) {
+            let _ = self.finished_tx.send(result);
+        }
+    }
+
+    #[test]
+    fn test_cancel_token_semantics() {
+        let token = CancelToken::new();
+        assert!(!token.is_cancelled());
+
+        let cloned = token.clone();
+        cloned.cancel();
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn test_queue_cancelled_job_notifies_once() {
+        let queue = InferenceQueue::start_worker(4);
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = mpsc::channel();
+
+        let observer = TestObserver {
+            stages: stages.clone(),
+            finished_tx: tx,
+        };
+
+        let (_id, token) = queue
+            .submit(ImageInput::Bytes(vec![1, 2, 3]), observer)
+            .expect("提交任务应成功");
+        token.cancel();
+
+        let res = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("应在超时前收到 on_finished 回调");
+        assert!(res.is_err());
+        assert!(rx.try_recv().is_err(), "on_finished 只能触发一次");
+    }
+}
