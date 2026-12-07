@@ -28,6 +28,12 @@ pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskObser
 ///    相比串行加载可缩短约 35%~45% 的冷启动耗时。
 /// 2. **异常传播**：任一引擎初始化失败或线程发生 panic 时立即向上返回 `Err`，不会静默吞掉错误。
 pub fn warmup() -> Result<()> {
+
+    // 稳态快路径：双引擎均已初始化时直接返回，避免重复创建作用域线程
+    if DOC::is_warmed_up() && OCR::is_warmed_up() {
+        return Ok(());
+    }
+
     // 创建作用域线程池（std::thread::scope），保证两个子线程在函数返回前全部结束并安全回收
     std::thread::scope(|s| {
         // 并发拉起文档矫正（UVDoc）与文字识别（PP-OCRv6）的全局单例初始化
