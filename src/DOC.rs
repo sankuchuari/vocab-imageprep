@@ -805,7 +805,7 @@ fn run_inference_to_gray(
     img: &RgbImage,
     target_w: usize,
     target_h: usize,
-) -> Result<(Vec<f32>, u32, u32)> {
+) -> Result<GrayImage> {
     let input_data = preprocess(img, target_w, target_h);
     let input_tensor = Tensor::from_array(([1usize, 3, target_h, target_w], input_data))
         .map_err(|e| anyhow!("构造输入张量失败: {e}"))?;
