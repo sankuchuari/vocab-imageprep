@@ -38,6 +38,30 @@
 - [许可证](#-许可证)
 
 ---
+## 🏗️ 系统架构与全链路数据流
+
+```mermaid
+flowchart LR
+    subgraph Input["📥 输入层 (ImageInput)"]
+        A1["文件路径 / 内存字节流"]
+    end
+
+    subgraph Queue["⚙️ 并发调度层 (InferenceQueue)"]
+        B1["有界同步队列 (cap=32)"]
+        B2["CancelToken 协作式取消"]
+    end
+
+    subgraph DocEngine["📐 DOC 曲面矫正引擎 (ONNX Runtime)"]
+        C1["安全解码 & 抗解压炸弹校验"]
+        C2["UVDoc 推理 (GPU 优先 / CPU 回退)"]
+        C3["单通道 L8 灰度增强 & 3x3 锐化"]
+        C4["无压缩 BMP 内存字节流"]
+    end
+
+    subgraph OcrEngine["🔍 OCR 文字识别引擎 (RustO / RTen)"]
+        D1["PP-OCRv6 DBNet 文本检测"]
+        D2["PP-OCRv6 CRNN 文本识别"]
+    end
 
 ## 🎯 核心特性
 
