@@ -524,35 +524,14 @@ fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>
     let gray = GrayImage::from_raw(w, h, sharp_buf)
         .ok_or_else(|| anyhow!("构建灰度图像缓冲区失败"))?;
 
-    // 自适应 JPEG 压缩至 300KB 以内
-    // 从 quality = 85 开始编码 JPEG
-    let mut quality = 85u8;
-    loop {
-        let (cw, ch) = gray.dimensions();
-        let mut buf = Vec::with_capacity(max_bytes);
-        let encoder = JpegEncoder::new_with_quality(&mut buf, quality);
-        encoder
-            .write_image(gray.as_raw(), cw, ch, ColorType::L8.into())
-            .map_err(|e| anyhow!("编码 JPEG 失败: {e}"))?;
-
-        // 如果体积小于或等于 max_bytes，直接返回 buf
-        if buf.len() <= max_bytes {
-            return Ok(buf);
-        }
-
-        // 如果体积偏大且 quality > 50，每次把画质降 10 再试
-        if quality > 50 {
-            quality -= 10;
-        } else {
-            // 如果画质已经降到 50 及以下还是超标，就把灰度图宽高各按 0.85 倍缩小（FilterType::Triangle），继续循环直到达标
-            gray = imageops::resize(
-                &gray,
-                (cw as f32 * 0.85) as u32,
-                (ch as f32 * 0.85) as u32,
-                FilterType::Triangle,
-            );
-        }
-    }
+    // 直接编码为无压缩 BMP 字节流，零压缩开销、零画质损失
+    let (cw, ch) = gray.dimensions();
+    let mut buf = Vec::with_capacity((cw * ch + 1078) as usize);
+    let mut encoder = BmpEncoder::new(&mut buf);
+    encoder
+        .encode(gray.as_raw(), cw, ch, ColorType::L8.into())
+        .map_err(|e| anyhow!("编码 BMP 失败: {e}"))?;
+    Ok(buf)
 }
 
 /// 函数说明
