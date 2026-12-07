@@ -480,6 +480,15 @@ fn postprocess_to_gray(
     let h = height as usize;
     // plane_size 是单个颜色通道的像素总数（宽 × 高）
     let plane_size = w * h;
+
+    // 显式长度检查，杜绝跨语言/移动端调用时触发越界 Panic
+    anyhow::ensure!(
+        data.len() >= plane_size * 3,
+        "输出张量长度不足: expected >= {}, got {}",
+        plane_size * 3,
+        data.len()
+    );
+
     // gray_buf 仅分配 plane_size 字节的 u8 数组，直接存放最终单通道灰度像素数据
     let mut gray_buf = vec![0u8; plane_size];
 
