@@ -26,6 +26,13 @@ static CUSTOM_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// 全局单例缓存：RustO OCR 实例（单进程严格只初始化一次，内部通过 Mutex 保证并发推理线程安全）
 static OCR_INSTANCE: OnceLock<Mutex<RustO>> = OnceLock::new();
 
+/// 查询 OCR 推理引擎是否已完成全局单例初始化。
+///
+/// 供上层 [`crate::warmup`] 做稳态无锁快路径检查，避免重复创建预热线程。
+pub(crate) fn is_warmed_up() -> bool {
+    OCR_INSTANCE.get().is_some()
+}
+
 /// 设置内置 OCR 模型文件的释放缓存根目录。
 ///
 /// # 描述
