@@ -83,9 +83,15 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
                     box_points: item.box_points,
                 });
             }
-        }
-        DetectTextResult::Spatial(spatial_text) => {
-            lines.push(spatial_text);
+
+            // 借用 blocks 内部的 &str 一次性拼接出 full_text
+            let full_text = blocks
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            (full_text, blocks)
         }
     }
 
