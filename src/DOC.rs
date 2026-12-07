@@ -66,6 +66,36 @@ pub fn warmup() -> Result<()> {
     get_or_init_session().map(|_| ())
 }
 
+/// 查询 DOC 推理引擎是否已完成初始化预热
+pub(crate) fn is_warmed_up() -> bool {
+    DOC_SESSION.get().is_some()
+}
+
+/// 带内存与分辨率上限的安全图像解码（防止恶搞高分辨率大图引发 OOM）
+fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
+    anyhow::ensure!(
+        img_bytes.len() <= MAX_INPUT_IMAGE_BYTES,
+        "输入图像体积过大（{} bytes，上限 {} bytes）",
+        img_bytes.len(),
+        MAX_INPUT_IMAGE_BYTES
+    );
+
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+
+    let mut reader = ImageReader::new(Cursor::new(img_bytes))
+        .with_guessed_format()
+        .context("识别输入图片格式失败")?;
+    reader.limits(limits);
+
+    Ok(reader
+        .decode()
+        .context("从内存解码输入图片失败（可能超出分辨率或内存安全上限）")?
+        .to_rgb8())
+}
+
 /// 全局初始化并获取唯一的 ONNX Runtime `Environment` 引用。
 ///
 /// # 描述
