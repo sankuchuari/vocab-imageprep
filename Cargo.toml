@@ -1,7 +1,9 @@
 [package]
 name = "vocab-imageprep"
-version = "0.1.0"
+version = "3.1.0"
 edition = "2024"
+license = "BSD-3-Clause"
+readme = "README.md"
 
 [dependencies]
 rusto-rs = { version = "0.4.1", default-features = false, features = ["rten"] }
