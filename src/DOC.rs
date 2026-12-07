@@ -426,7 +426,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
 
     // 执行推理并直接输出单通道灰度图（省去 3 通道 RgbImage 分配与全图遍历）
     let mut gray_img = match run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h) {
-        Ok((out_data, out_w, out_h)) => postprocess_to_gray(&out_data, out_w, out_h),
+        Ok((out_data, out_w, out_h)) => postprocess_to_gray(&out_data, out_w, out_h)?,
         Err(_) => {
             // 失败后判断是否为竖图
             let is_portrait = orig_h > orig_w;
