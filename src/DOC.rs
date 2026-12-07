@@ -695,7 +695,7 @@ fn run_inference(
         .try_extract_tensor::<f32>()
         .map_err(|e| anyhow!("提取输出张量失败: {e}"))?;
 
-    if shape.len() != 4 || shape[1] != 3 {
+    if shape.len() != 4 || shape[1] != 3 || shape[2] <= 0 || shape[3] <= 0 {
         bail!("输出维度异常: {:?}", shape);
     }
 
