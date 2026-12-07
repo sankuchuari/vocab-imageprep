@@ -767,7 +767,9 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
     if w > 10 && h > 10 {
         for y in (2..h - 2).step_by(5) {
             let row = y * w * 3;
-            for x in (2..w - 2).step_by(4) {
+            // 随行号引入错位偏移，打破规则网格/横线本的周期混叠
+            let x_start = 2 + ((y * 3) % 5);
+            for x in (x_start..w - 2).step_by(5) {
                 let idx = row + x * 3;
                 // 近似亮度差（只看绿色通道即可代表主要亮度梯度）
                 let c = raw[idx + 1] as i32;
