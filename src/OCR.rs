@@ -28,7 +28,10 @@ fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
         Ok(Mutex::new(ocr))
     });
 
-    Ok(OCR_INSTANCE.get_or_init(|| Mutex::new(ocr)))
+    match init_res {
+        Ok(mutex) => Ok(mutex),
+        Err(err_msg) => Err(anyhow!("OCR 引擎初始化失败: {err_msg}")),
+    }
 }
 
 #[derive(Serialize)]
