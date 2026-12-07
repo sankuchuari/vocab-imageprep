@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-use rusto::{DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, RustO};
+use rusto::{DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, PostDetectionOptions, PreDetectionOptions, RustO};
 use serde::Serialize;
 use std::{
     fs,
