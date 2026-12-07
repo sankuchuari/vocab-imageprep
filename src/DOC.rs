@@ -526,11 +526,8 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
             } else {
                 orig_img
             };
-            // 固定以 712 x 488 调用 run_inference 并一步转为单通道灰度图
-            let (out_data, out_w, out_h) =
-                run_inference(&mut session, &input_name, &working, 712, 488)?;
-            let mut rectified_gray = postprocess_to_gray(&out_data, out_w, out_h)?;
-            // 若之前旋转过则用 imageops::rotate270 还原方向
+            let mut rectified_gray =
+                run_inference_to_gray(&mut guard, &input_name, &working, 712, 488)?;
             if is_portrait {
                 rectified_gray = imageops::rotate270(&rectified_gray);
             }
