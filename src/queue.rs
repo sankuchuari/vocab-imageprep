@@ -160,8 +160,6 @@ impl InferenceQueue {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let cancel_token = CancelToken::new();
 
-        observer.on_progress(id, ProcessStage::Queued, 0.05);
-
         let job = QueuedJob {
             id,
             input,
