@@ -840,3 +840,85 @@ fn preprocess(img: &RgbImage, target_w: usize, target_h: usize) -> Vec<f32> {
 
     data
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    #[test]
+    fn test_compute_optimal_size_bounds_and_stride() {
+        // 小图长边放大到 MIN_LONG_SIDE (960)，且宽高严格对齐 NETWORK_STRIDE (8)
+        let (w_small, h_small) = compute_optimal_size(400, 300);
+        assert_eq!(w_small, 960);
+        assert_eq!(h_small % NETWORK_STRIDE as usize, 0);
+        assert_eq!(w_small % NETWORK_STRIDE as usize, 0);
+
+        // 大图长边缩小到 MAX_LONG_SIDE (1440)，且对齐步长 8
+        let (w_large, h_large) = compute_optimal_size(3000, 4000);
+        assert_eq!(h_large, 1440);
+        assert_eq!(w_large % NETWORK_STRIDE as usize, 0);
+        assert_eq!(h_large % NETWORK_STRIDE as usize, 0);
+
+        // 介于区间内保持原比例并对齐步长 8
+        let (w_mid, h_mid) = compute_optimal_size(1203, 901);
+        assert_eq!(w_mid % NETWORK_STRIDE as usize, 0);
+        assert_eq!(h_mid % NETWORK_STRIDE as usize, 0);
+    }
+
+    #[test]
+    fn test_compute_target_output_size() {
+        assert_eq!(compute_target_output_size(800, 600, 896), (800, 600));
+        assert_eq!(compute_target_output_size(1600, 800, 800), (800, 400));
+        assert_eq!(compute_target_output_size(0, 0, 896), (0, 0));
+    }
+
+    #[test]
+    fn test_quality_aware_output_size_tiers() {
+        // 构造 1000x1000 = 1.0 MP 测试图
+        let mut sharp_img = RgbImage::new(1000, 1000);
+        for (x, y, pixel) in sharp_img.enumerate_pixels_mut() {
+            // 高对比棋盘格产生高边缘梯度 (>= 14.0)
+            let v = if ((x / 4) + (y / 4)) % 2 == 0 { 240 } else { 10 };
+            *pixel = Rgb([v, v, v]);
+        }
+
+        // 高压缩密度 (>= 120 KB/MP) + 高梯度 -> 768
+        assert_eq!(
+            compute_quality_aware_output_size(&sharp_img, 150_000),
+            (768, 768)
+        );
+
+        // 中等密度 (>= 60 KB/MP) + 高梯度 -> 832
+        assert_eq!(
+            compute_quality_aware_output_size(&sharp_img, 80_000),
+            (832, 832)
+        );
+
+        // 低密度 (< 60 KB/MP) -> 回退 896
+        assert_eq!(
+            compute_quality_aware_output_size(&sharp_img, 30_000),
+            (OUTPUT_MAX_LONG_SIDE, OUTPUT_MAX_LONG_SIDE)
+        );
+    }
+
+    #[test]
+    fn test_postprocess_to_gray_validation_and_mapping() {
+        // 切片长度不足时返回 Err 而非 panic
+        let short_data = vec![0.5_f32; 10];
+        assert!(postprocess_to_gray(&short_data, 4, 4).is_err());
+
+        // 2x1 图像：第 0 像素纯黑 (0.0)，第 1 像素纯白 (1.0)
+        // CHW 布局：[R0, R1, G0, G1, B0, B1]
+        let chw_data = vec![0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        let gray = postprocess_to_gray(&chw_data, 2, 1).expect("后处理应成功");
+        assert_eq!(gray.get_pixel(0, 0).0[0], 0);
+        assert_eq!(gray.get_pixel(1, 0).0[0], 255);
+    }
+
+    #[test]
+    fn test_decode_image_safely_rejects_oversized_payload() {
+        let oversized = vec![0u8; MAX_INPUT_IMAGE_BYTES + 1];
+        assert!(decode_image_safely(&oversized).is_err());
+    }
+}
