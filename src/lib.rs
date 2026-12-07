@@ -4,6 +4,7 @@ pub mod DOC;
 pub mod OCR;
 
 pub use DOC::{doc_main, doc_main_from_path};
+pub use OCR::set_model_cache_dir;
 
 use anyhow::Result;
 use std::path::Path;
