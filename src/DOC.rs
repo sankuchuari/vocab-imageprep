@@ -108,7 +108,7 @@ pub fn get_ort_env() -> Result<&'static Environment> {
 
     #[cfg(target_os = "linux")]
     let env = {
-        let dylib_path = linux_loader::resolve_ort_dylib_path();
+        let dylib_path = linux_loader::resolve_ort_dylib_path()?;
         ort::init_from(&dylib_path)
             .with_context(|| {
                 format!(
