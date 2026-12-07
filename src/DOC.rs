@@ -764,8 +764,8 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
     let mut grad_sum: u64 = 0;
     let mut sample_count: u64 = 0;
 
-    if w > 8 && h > 8 {
-        for y in (2..h - 2).step_by(4) {
+    if w > 10 && h > 10 {
+        for y in (2..h - 2).step_by(5) {
             let row = y * w * 3;
             for x in (2..w - 2).step_by(4) {
                 let idx = row + x * 3;
