@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use std::{
     fs,
     path::Path,
-    sync::{Mutex, OnceLock},
+    sync::OnceLock,
 };
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use ort::ep::CoreML;
