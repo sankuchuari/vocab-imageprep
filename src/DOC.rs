@@ -456,8 +456,13 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 显式提前释放锁，后续纯 CPU 后处理不阻塞其他线程推理
     drop(session);
 
-    // 极速灰度转换 + 整数锐化 + LUT 曝光 + JPEG 压缩
-    fast_enhance_and_compress(&rectified_rgb)
+    // 仅对单通道灰度图做缩放（计算量与内存开销仅为 RGB 的 1/3）
+    if gray_img.dimensions() != (final_w, final_h) {
+        gray_img = imageops::resize(&gray_img, final_w, final_h, FilterType::Triangle);
+    }
+
+    // 温和 3x3 边缘锐化 + 单通道 L8 BMP 编码（喂给下游 OCR 的 ImageSource::Bytes）
+    sharpen_and_encode_bmp(&gray_img)
 }
 
 /// 函数说明
