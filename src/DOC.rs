@@ -416,8 +416,8 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     let (orig_w, orig_h) = orig_img.dimensions();
     // 调用 compute_optimal_size(orig_w, orig_h) 得到模型推理尺寸 (opt_w, opt_h)
     let (opt_w, opt_h) = compute_optimal_size(orig_w, orig_h);
-    // 调用 compute_target_output_size(orig_w, orig_h, OUTPUT_MAX_LONG_SIDE)（1800）得到矫正后目标尺寸 (final_w, final_h)
-    let (final_w, final_h) = compute_target_output_size(orig_w, orig_h, OUTPUT_MAX_LONG_SIDE);
+    // 调用 compute_quality_aware_output_size 根据输入字节流与图像质量动态决定输出尺寸
+    let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
 
     // 执行推理与尺寸对齐
     // run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h)
