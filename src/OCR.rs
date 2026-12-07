@@ -140,7 +140,10 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
             Err(_) => true,
         };
         if need_write {
-            fs::write(&path, data).with_context(|| format!("释放内置模型 {name} 失败"))?;
+            let tmp_path = cache_dir.join(format!("{name}.{}.tmp", std::process::id()));
+            fs::write(&tmp_path, data).with_context(|| format!("写入临时模型 {name} 失败"))?;
+            fs::rename(&tmp_path, &path)
+                .with_context(|| format!("原子替换模型文件 {name} 失败"))?;
         }
         Ok(path)
     };
