@@ -93,7 +93,8 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 
             (full_text, blocks)
         }
-    }
+        DetectTextResult::Spatial(spatial_text) => (spatial_text, Vec::new()),
+    };
 
     let response = OcrResponse {
         elapsed_ms: start.elapsed().as_millis(),
