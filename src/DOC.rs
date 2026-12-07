@@ -822,7 +822,7 @@ fn run_inference_to_gray(
         bail!("输出维度异常: {:?}", shape);
     }
 
-    Ok((out_data.to_vec(), shape[3] as u32, shape[2] as u32))
+    postprocess_to_gray(out_data, shape[3] as u32, shape[2] as u32)
 }
 
 /// 图像预处理：双线性三角滤波缩放至 `(target_w, target_h)`，并将 HWC `u8` 像素转换为 NCHW 布局 `[0.0, 1.0]` 归一化浮点数组。
