@@ -13,6 +13,13 @@ const OCR_DET_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_det.rten");
 const OCR_REC_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_rec.rten");
 const OCR_DICT_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_dict.txt");
 
+static CUSTOM_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+///  在 warmup / ocr_main 前设置模型释放目录（Android 建议传入 context.getCodeCacheDir()）
+pub fn set_model_cache_dir<P: Into<PathBuf>>(dir: P) {
+    let _ = CUSTOM_CACHE_DIR.set(dir.into());
+}
+
+
 /// 全局单例缓存：RustO OCR 实例（单进程严格只初始化一次，内部通过 Mutex 保证并发推理线程安全）
 static OCR_INSTANCE: OnceLock<Mutex<RustO>> = OnceLock::new();
 
