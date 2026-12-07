@@ -499,10 +499,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     let input_name = session.inputs()[0].name().to_string();
 
     // 解码原图并计算尺寸
-    // 用 image::load_from_memory(img_bytes) 解码并转为 RgbImage（.to_rgb8()）
-    let orig_img = image::load_from_memory(img_bytes)
-        .context("从内存解码输入图片失败")?
-        .to_rgb8();
+    let orig_img = decode_image_safely(img_bytes)?;
     // 通过 RgbImage::dimensions(&self) 获取原图宽高
     let (orig_w, orig_h) = orig_img.dimensions();
 
