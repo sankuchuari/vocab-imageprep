@@ -261,6 +261,7 @@ fn attach_platform_providers(
 #[cfg(target_os = "linux")]
 mod linux_loader {
     use std::path::{Path, PathBuf};
+    use anyhow::{Context, Result, bail};
 
     /// 解析 `libonnxruntime.so` 路径的优先级策略：
     /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`
