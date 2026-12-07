@@ -303,27 +303,66 @@ pub struct OcrResponse {
 /// 1. **版本目录隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存。
 /// 2. **原子写入替换**：先写入带当前进程 PID 后缀的 `.tmp` 临时文件，写完后再调用 [`fs::rename`] 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型。
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
-    let base_dir = CUSTOM_CACHE_DIR
-        .get()
-        .cloned()
-        .unwrap_or_else(std::env::temp_dir);
+    let (base_dir, is_custom_dir) = match CUSTOM_CACHE_DIR.get() {
+        Some(dir) => (dir.clone(), true),
+        None => (std::env::temp_dir(), false),
+    };
 
-    // 拼接 crate 版本号构建隔离缓存目录
-    let cache_dir = base_dir.join(format!(
-        "vocab_imageprep_models_v{}",
-        env!("CARGO_PKG_VERSION")
-    ));
+    // 若使用共享系统临时目录，在 Unix 下拼接 UID 隔离多用户空间，防止目录抢占
+    let dir_name = if !is_custom_dir {
+        #[cfg(unix)]
+        {
+            let uid = unsafe { std::env::var("UID").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "default".into()) };
+            format!("vocab_imageprep_models_v{}_uid{}", env!("CARGO_PKG_VERSION"), uid)
+        }
+        #[cfg(not(unix))]
+        {
+            format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION"))
+        }
+    } else {
+        format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION"))
+    };
+
+    let cache_dir = base_dir.join(dir_name);
     if !cache_dir.exists() {
         fs::create_dir_all(&cache_dir).context("创建临时模型缓存目录失败")?;
     }
 
-    // 闭包 write_if_needed：检查目标文件是否存在且字节大小一致，不一致则通过 PID 临时文件原子写入
+    // 校验目录本身不是恶意符号链接，并在 Unix 上收紧权限为 0700
+    let dir_meta = fs::symlink_metadata(&cache_dir).context("读取模型缓存目录元数据失败")?;
+    anyhow::ensure!(
+        !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
+        "模型缓存路径异常（拒绝符号链接）: {}",
+        cache_dir.display()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700));
+    }
+
+    // 校验目标文件：拒绝符号链接 + 比对字节长度与 FNV-1a 内容哈希
     let write_if_needed = |name: &str, data: &[u8]| -> Result<PathBuf> {
         let path = cache_dir.join(name);
-        let need_write = match fs::metadata(&path) {
-            Ok(meta) => meta.len() != data.len() as u64,
+        let expected_hash = fnv1a_64(data);
+
+        let need_write = match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    anyhow::bail!("模型缓存文件存在异常符号链接: {}", path.display());
+                }
+                if meta.len() != data.len() as u64 {
+                    true
+                } else {
+                    match fs::read(&path) {
+                        Ok(existing) => fnv1a_64(&existing) != expected_hash,
+                        Err(_) => true,
+                    }
+                }
+            }
             Err(_) => true,
         };
+
         if need_write {
             let tmp_path = cache_dir.join(format!("{name}.{}.tmp", std::process::id()));
             fs::write(&tmp_path, data).with_context(|| format!("写入临时模型 {name} 失败"))?;
@@ -333,7 +372,6 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
         Ok(path)
     };
 
-    // 依次校验并释放检测模型、识别模型与字符字典
     let det = write_if_needed("ppocrv6_small_det.rten", OCR_DET_BYTES)?;
     let rec = write_if_needed("ppocrv6_small_rec.rten", OCR_REC_BYTES)?;
     let dict = write_if_needed("ppocrv6_small_dict.txt", OCR_DICT_BYTES)?;
