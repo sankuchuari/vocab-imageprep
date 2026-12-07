@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{
     fs,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::OnceLock,
 };
 
 /// 编译期直接将 OCR 检测模型、识别模型与字符字典打进 rlib 二进制产物中
