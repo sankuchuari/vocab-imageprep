@@ -1,0 +1,284 @@
+<div align="center">
+
+# vocab-imageprep
+
+**基于 Rust 构建的跨平台端到端文档曲面矫正与轻量级 OCR 文字识别引擎库（`rlib`）**
+
+整合 **UVDoc**（基于 ONNX Runtime 的文档几何矫正与曝光增强）与 **PP-OCRv6**（基于 RustO / RTen 的文本检测与识别），
+全链路纯内存字节流流转（单通道 L8 无压缩 BMP），支持桌面端与移动端多线程安全调用。
+
+![Rust](https://img.shields.io/badge/Rust-1.75%2B-dea584?style=for-the-logo\&logo=rust\&logoColor=white)
+![Platforms](https://img.shields.io/badge/Platform-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Android-blue?style=for-the-square\&logo=linux\&logoColor=white)
+![Engine](https://img.shields.io/badge/Engine-UVDoc%20%2B%20PP--OCRv6-orange?style=for-the-square)
+![Memory](https://img.shields.io/badge/Memory-In--Process%20Zero--Copy-brightgreen?style=for-the-square)
+![Thread](https://img.shields.io/badge/Safety-Send%20%2B%20Sync%20Safe-8A2BE2?style=for-the-square)
+![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-square)
+
+**全链路数据流**
+
+![输入字节](https://img.shields.io/badge/INPUT-bytes-2ea44f?style=for-the-square)
+![矫正](https://img.shields.io/badge/DOC-UVDoc%20矫正-007ec6?style=for-the-square)
+![检测识别](https://img.shields.io/badge/OCR-PP--OCRv6%20检测识别-e05d44?style=for-the-square)
+![结构化输出](https://img.shields.io/badge/OUTPUT-OcrResponse%20%2F%20JSON-6f42c1?style=for-the-square)
+
+</div>
+
+---
+
+## 目录
+
+- [核心特性](#-核心特性)
+- [快速上手](#-快速上手)
+- [跨平台动态库环境部署说明](#-跨平台动态库环境部署说明onnx-runtime)
+- [跨平台动态库放置与加载说明](#-跨平台动态库放置与加载说明)
+- [Android 平台 TMPDIR 与模型缓存目录约束](#-android-平台-tmpdir-与模型缓存目录约束)
+- [生成本地文档站](#-生成本地文档站cargo-doc)
+- [许可证](#-许可证)
+
+---
+
+## 🎯 核心特性
+
+|                                              徽章                                             | 特性                         | 说明                                                                                                                                                                                  |
+| :-------------------------------------------------------------------------------------------: | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+|   ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-square)  | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
+|   ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-square)  | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
+| ![Concurrency](https://img.shields.io/badge/Concurrency-有界队列-e05d44?style=for-the-square) | **高并发与安全防护**         | 全局单例懒加载 + 细粒度互斥锁控制；内置图像解压炸弹（Decompression Bomb）分辨率与内存上限保护；提供有界后台异步推理队列（`InferenceQueue`）与协作式取消（`CancelToken`）。            |
+|       ![Export](https://img.shields.io/badge/Export-双模式-6f42c1?style=for-the-square)       | **双模式结果导出**           | 支持零反序列化开销的结构化 `OcrResponse` 输出，也提供序列化 JSON 字符串入口，适配纯 Rust 调用方与 FFI / 跨语言接口。                                                                  |
+
+---
+
+## 🚀 快速上手
+
+### 方式一 · 同步调用（结构化输出与 JSON 输出）
+
+> **建议**：在应用启动阶段的后台线程中先调用 `warmup()` 完成模型预热，消除首张图片的冷启动延迟。
+
+```rust
+use anyhow::Result;
+use vocab_imageprep::{process_bytes_to_json, process_image, warmup};
+
+fn main() -> Result<()> {
+    // 1. 并发预热双引擎（稳态下重复调用为无锁快路径）
+    warmup()?;
+
+    // 2. 方式 A：传入本地文件路径，直接获取结构化 OcrResponse（推荐 Rust 调用方使用）
+    let resp = process_image("sample_vocab.jpg")?;
+    println!("耗时: {} ms\n识别全文:\n{}", resp.elapsed_ms, resp.full_text);
+
+    // 3. 方式 B：传入内存字节流，获取 JSON 字符串（适合 FFI / 跨语言接口）
+    let img_bytes = std::fs::read("sample_vocab.jpg")?;
+    let json_str = process_bytes_to_json(&img_bytes)?;
+    println!("JSON 结果: {json_str}");
+
+    Ok(())
+}
+```
+
+### 方式二 · 异步有界推理队列（适合移动端 / UI 线程）
+
+通过 `InferenceQueue::global()` 提交任务，避免阻塞 UI 线程，并通过 `CancelToken` 支持随时取消排队或执行中的任务。
+
+```rust
+use anyhow::Result;
+use vocab_imageprep::{ImageInput, InferenceQueue, ProcessStage, TaskObserver};
+
+struct MyObserver;
+
+impl TaskObserver for MyObserver {
+    fn on_progress(&mut self, task_id: u64, stage: ProcessStage, progress: f32) {
+        println!("[Task #{task_id}] 阶段: {stage:?} ({:.0}%)", progress * 100.0);
+    }
+
+    fn on_finished(&mut self, task_id: u64, result: Result<String>) {
+        match result {
+            Ok(json) => println!("[Task #{task_id}] 完成: {json}"),
+            Err(err) => eprintln!("[Task #{task_id}] 失败或已取消: {err:#}"),
+        }
+    }
+}
+
+fn submit_async(img_bytes: Vec<u8>) -> Result<()> {
+    let (task_id, cancel_token) = InferenceQueue::global()
+        .submit(ImageInput::Bytes(img_bytes), MyObserver)?;
+
+    // 如需取消任务：
+    // cancel_token.cancel();
+    let _ = (task_id, cancel_token);
+    Ok(())
+}
+```
+
+---
+
+## 🖥️ 跨平台动态库环境部署说明(ONNX Runtime)
+
+本项目在运行时与交叉编译打包阶段依赖多架构 ONNX Runtime 原生动态库（Linux CPU / CUDA / ROCm 及 Android AAR）。仓库提供了零外部依赖（无需 Python/pip）的自动化并行部署脚本，内置国内镜像源加速（清华 TUNA / 阿里云）与官方源自动回退机制。
+
+### 自动初始化（推荐）
+
+首次调用初始化入口时，程序会自动检查 `environment/` 目录下的核心动态库是否齐全；若检测到缺失，将自动拉起对应平台的部署脚本完成并发下载与解压提取。
+
+### 手动部署命令
+
+如需在构建前预先拉取依赖，或强制重新下载覆盖本地缓存，可在项目根目录执行：
+
+- **Windows (PowerShell):**
+  ```powershell
+  # 常规部署（跳过已存在的完整文件）
+  .\setup_ort_environment.ps1
+
+  # 强制清空并重新下载（支持 -UseOfficialOnly 强制直连官方源）
+  .\setup_ort_environment.ps1 -ForceRedownload
+  ```
+
+* macOS / Linux (Bash):
+
+```
+chmod +x setup_ort_environment.sh
+
+# 常规部署
+./setup_ort_environment.sh
+
+# 强制清空并重新下载（支持 --official-only 强制直连官方源）
+./setup_ort_environment.sh --force-redownload
+
+```
+
+目录结构与产物校验脚本执行完成后，会在项目根目录下生成以下归档结构并通过体积阈值自检：
+
+```
+environment/
+├── linux-x64-cpu/
+│   ├── libonnxruntime.so
+│   └── libonnxruntime_providers_shared.so
+├── linux-x64-cuda/
+│   ├── libonnxruntime.so
+│   ├── libonnxruntime_providers_cuda.so
+│   └── libonnxruntime_providers_shared.so
+├── linux-x64-rocm/
+│   ├── libonnxruntime.so
+│   ├── libonnxruntime_providers_rocm.so
+│   └── libonnxruntime_providers_shared.so
+└── android-aar/
+    └── jni/
+        ├── arm64-v8a/libonnxruntime.so
+        ├── armeabi-v7a/libonnxruntime.so
+        ├── x86/libonnxruntime.so
+        └── x86_64/libonnxruntime.so
+
+```
+
+---
+
+## 🖥️ 跨平台动态库放置与加载说明
+
+> **说明**：`OCR` 模块（RTen）为纯 Rust 编译，**无需外部动态库**；`DOC` 模块依赖 **ONNX Runtime**，各平台放置规则如下。
+
+|                                                          目标平台                                                         |            加速后端            | 动态库放置位置与环境变量说明                                                                                                                                                                                                                                                                                                                    |
+| :-----------------------------------------------------------------------------------------------------------------------: | :----------------------------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+|              ![macOS](https://img.shields.io/badge/macOS%2F-iOS-000000?style=for-the-square) **macOS / iOS**              |       CoreML（自动挂载）       | 随 `ort` 构建配置静态链接或打包进 App `Frameworks/` 目录，无需额外放置 `.dylib`。                                                                                                                                                                                                                                                               |
+|             ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-square) **Windows (x64)**            |   DirectML / CUDA（自动挂载）  | 将 `onnxruntime.dll`（及 CUDA 依赖 DLL，若启用）放置在最终可执行文件（`.exe`）同级目录。                                                                                                                                                                                                                                                        |
+| ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=for-the-square\&logo=linux\&logoColor=black) **Linux (x64)** |    动态加载 (`load-dynamic`)   | 仅信任以下**规范化绝对路径**（按优先级查找，禁止从当前工作目录加载）：<br>1. 环境变量 `ORT_DYLIB_PATH` 指定的完整路径； <br>2. 可执行文件同级目录下的 `./libonnxruntime.so`； <br>3. 开发期项目根目录 `environment/linux-x64-{cuda\|rocm\|cpu}/libonnxruntime.so`； 4. 系统标准目录 `/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`。 |
+|  ![Android](https://img.shields.io/badge/Android-3DDC84?style=for-the-square\&logo=android\&logoColor=black) **Android**  | 动态加载 (`libonnxruntime.so`) | 将对应 ABI（`arm64-v8a` / `armeabi-v7a` / `x86_64`）的 `libonnxruntime.so` 放入 `jniLibs/<ABI>/` 目录随 APK/AAR 打包；或通过 `ORT_DYLIB_PATH` 指定完整路径。                                                                                                                                                                                    |
+
+### ⚙️ 可选运行时环境变量
+
+| 环境变量              | 作用                                    | 取值                                                                      |
+| --------------------- | --------------------------------------- | ------------------------------------------------------------------------- |
+| `UVDOC_INTRA_THREADS` | 覆盖 ONNX 单算子内部线程数              | 合法范围 `1..=64`；默认桌面端为物理核心数一半钳制在 `2..=6`，移动端为 `4` |
+| `UVDOC_DISABLE_GPU`   | 强制跳过 GPU EP 挂载，直接使用 CPU 推理 | 设为 `1` / `true` / `yes` / `on` 时生效                                   |
+
+---
+
+## 📱 Android 平台 `TMPDIR` 与模型缓存目录约束
+
+`OCR` 引擎在首次初始化时，需要将编译期内嵌的模型权重与字典文件原子释放到本地文件系统，供底层推理器加载。
+
+> **注意**：在 **Android 沙盒环境**中，默认系统临时目录（`/data/local/tmp`）通常对普通应用**无写入权限**。请务必在首次调用 `warmup()` 或任何识别接口之前，使用以下**任一方式**将缓存重定向至应用私有目录（推荐 `codeCacheDir` 或 `cacheDir`）。
+
+### 方式一 · 调用 Rust 导出接口显式设置（推荐）
+
+在 JNI 初始化阶段调用 `vocab_imageprep::set_model_cache_dir`，传入 `context.getCodeCacheDir().getAbsolutePath()`。
+
+### 方式二 · 在加载 `.so` 前通过 `Os.setenv` 设置 `TMPDIR`
+
+若不修改 Rust 侧胶水接口，可在 `Application.onCreate()` 加载原生库之前设置环境变量：
+
+```kotlin
+import android.app.Application
+import android.system.Os
+
+class MainApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        // 必须在 System.loadLibrary(...) 及任何推理调用之前执行
+        Os.setenv("TMPDIR", codeCacheDir.absolutePath, true)
+    }
+}
+```
+
+> **缓存隔离说明**：库内部会自动在指定目录下创建版本及用户隔离目录（`vocab_imageprep_models_v<CARGO_PKG_VERSION>_u<USER>`），并通过 64 位 FNV-1a 内容指纹与 PID 临时文件原子替换（`fs::rename`）保证发版升级与多进程初始化安全。
+
+---
+
+## 📚 生成本地文档站（`cargo doc`）
+
+在项目根目录执行以下命令生成完整的 API 文档并自动在浏览器中打开：
+
+```bash
+cargo doc --no-deps --document-private-items --open
+```
+
+- 生成的静态 HTML 文档站位于 `target/doc/vocab_imageprep/index.html`，可直接部署至 GitHub Pages 或静态文件服务器。
+
+---
+
+## 📄 许可证
+
+本项目基于BSD-3-Clause开源，详见[LICENSE](LICENSE)。
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2026, sankuchuari
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+
+
+内嵌的 `ppocrv6_*` 权重遵循 PaddleOCR 的 Apache-2.0 协议；
+
+内嵌的 `uvdoc.onnx` 权重遵循 UVDoc 原项目许可协议（非商业/研究用途，商业使用需另行联系原作者授权）。
+
+<div align="center">
+
+![Built with Rust](https://img.shields.io/badge/Built%20with-dea584?style=for-the-square\&logo=rust\&logoColor=white)
+ 
+Made with Rust & ONNX Runtime
+
+</div>
