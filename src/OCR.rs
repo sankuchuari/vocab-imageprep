@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use rusto::{DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, PostDetectionOptions, PreDetectionOptions, RustO};
 use serde::Serialize;
+use parking_lot::Mutex;
 use std::{
     fs,
     path::PathBuf,
