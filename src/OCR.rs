@@ -267,3 +267,71 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
 
     Ok((det, rec, dict))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ensure_embedded_models_extraction_and_cleanup() {
+        let (det_path, rec_path, dict_path) =
+            ensure_embedded_models().expect("释放内置 OCR 模型与字典应成功");
+
+        // 1. 验证路径包含当前 crate 版本号隔离目录（兼容 Unix 下拼接 _uid 后缀）
+        let expected_prefix = format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION"));
+        assert!(
+            det_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with(&expected_prefix)),
+            "缓存目录应以版本号隔离目录名开头: {:?}",
+            det_path
+        );
+
+        // 2. 验证释放后的文件字节长度与内容均与内置常量一致
+        let det_disk = fs::read(&det_path).expect("读取释放的 det 模型失败");
+        let rec_disk = fs::read(&rec_path).expect("读取释放的 rec 模型失败");
+        let dict_disk = fs::read(&dict_path).expect("读取释放的 dict 字典失败");
+
+        assert_eq!(det_disk.len(), OCR_DET_BYTES.len());
+        assert_eq!(rec_disk.len(), OCR_REC_BYTES.len());
+        assert_eq!(dict_disk, OCR_DICT_BYTES);
+
+        // 3. 验证原子重命名后无残留 .tmp 临时文件
+        let tmp_det = det_path
+            .parent()
+            .unwrap()
+            .join(format!("ppocrv6_small_det.rten.{}.tmp", std::process::id()));
+        assert!(!tmp_det.exists(), "不应残留未清理的 .tmp 临时文件");
+    }
+
+    #[test]
+    fn test_fnv1a_hash_consistency() {
+        assert_eq!(fnv1a_64(b"hello"), fnv1a_64(b"hello"));
+        assert_ne!(fnv1a_64(b"hello"), fnv1a_64(b"world"));
+    }
+
+    #[test]
+    fn test_ocr_response_json_schema() {
+        let resp = OcrResponse {
+            elapsed_ms: 42,
+            full_text: "hello\nworld".to_string(),
+            blocks: vec![TextBlock {
+                text: "hello".to_string(),
+                confidence: 0.98,
+                box_points: [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0)],
+            }],
+        };
+
+        let json_str = serde_json::to_string(&resp).expect("序列化 OcrResponse 应成功");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json_str).expect("反序列化校验 JSON 结构应成功");
+
+        assert_eq!(parsed["elapsed_ms"], 42);
+        assert_eq!(parsed["full_text"], "hello\nworld");
+        assert_eq!(parsed["blocks"][0]["text"], "hello");
+        assert_eq!(parsed["blocks"][0]["box_points"][1][0], 10.0);
+    }
+}
