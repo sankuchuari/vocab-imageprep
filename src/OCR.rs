@@ -20,13 +20,13 @@ pub fn warmup() -> Result<()> {
 }
 
 fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
-    if let Some(ocr) = OCR_INSTANCE.get() {
-        return Ok(ocr);
-    }
-
-    let (det_path, rec_path, dict_path) = ensure_embedded_models()?;
-    let config = InitializeConfig::ppv6(det_path, rec_path, dict_path);
-    let ocr = RustO::initialize(config)?;
+    let init_res = OCR_INSTANCE.get_or_init(|| {
+        let (det_path, rec_path, dict_path) =
+            ensure_embedded_models().map_err(|e| format!("{e:#}"))?;
+        let config = InitializeConfig::ppv6(det_path, rec_path, dict_path);
+        let ocr = RustO::initialize(config).map_err(|e| format!("{e:#}"))?;
+        Ok(Mutex::new(ocr))
+    });
 
     Ok(OCR_INSTANCE.get_or_init(|| Mutex::new(ocr)))
 }
