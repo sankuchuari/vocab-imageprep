@@ -173,7 +173,7 @@ fn submit_async(img_bytes: Vec<u8>) -> Result<()> {
 
 * macOS / Linux (Bash):
 
-```
+```bash
 chmod +x setup_ort_environment.sh
 
 # 常规部署
@@ -183,10 +183,10 @@ chmod +x setup_ort_environment.sh
 ./setup_ort_environment.sh --force-redownload
 
 ```
-
+```markdown
 目录结构与产物校验脚本执行完成后，会在项目根目录下生成以下归档结构并通过体积阈值自检：
 
-```
+```text
 environment/
 ├── linux-x64-cpu/
 │   ├── libonnxruntime.so
@@ -274,10 +274,10 @@ cargo doc --no-deps --document-private-items --open
 ---
 
 ## 📄 许可证
-
+```markdown
 本项目基于BSD-3-Clause开源，详见[LICENSE](LICENSE)。
 
-```
+```text
 BSD 3-Clause License
 
 Copyright (c) 2026, sankuchuari
