@@ -771,7 +771,6 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
             let x_start = 2 + ((y * 3) % 5);
             for x in (x_start..w - 2).step_by(5) {
                 let idx = row + x * 3;
-                // 近似亮度差（只看绿色通道即可代表主要亮度梯度）
                 let c = raw[idx + 1] as i32;
                 let right = raw[idx + 3 + 1] as i32;
                 let down = raw[idx + w * 3 + 1] as i32;
