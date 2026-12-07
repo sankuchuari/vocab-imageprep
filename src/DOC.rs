@@ -521,7 +521,6 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
                 "警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理"
             );
             let is_portrait = orig_h > orig_w;
-            // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则直接转移 orig_img 所有权为 working
             let working = if is_portrait {
                 imageops::rotate90(&orig_img)
             } else {
