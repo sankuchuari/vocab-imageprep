@@ -86,7 +86,7 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 
     let result = ocr.detect_text(
         &ImageSource::Bytes(processed_img_bytes),
-        &OcrRunOptions::default(),
+        &options,
     )?;
 
     // 显式提前释放锁
