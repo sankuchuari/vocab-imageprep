@@ -471,7 +471,7 @@ pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> 
 /// 描述：把矫正后的彩色文档图（&RgbImage）变成高对比、锐利、单通道灰度的 JPEG 字节流，并自动把体积压到 max_bytes（如 300 KB）以内，方便后续传给 OCR 识别
 /// 特性：1. 边界条件：当 quality 降到 50 且宽高不断乘 0.85 时，理论上只要图片足够小、字节数总会降下来；不过极端情况下循环次数较多，实际使用中一般几轮就能达标
 ///      2. 色彩丢失是有意的：这一步把彩色转成了单通道灰度并锐化，适合文档文字识别，但如果是保留彩印/印章/照片细节的场景，需要评估是否合适
-fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>> {
+fn fast_enhance_and_compress(img: &RgbImage) -> Result<Vec<u8>> {
     let (w, h) = img.dimensions();
 
     // 预计算曝光 + 对比度 256 级查表
