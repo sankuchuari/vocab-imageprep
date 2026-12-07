@@ -458,7 +458,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     drop(session);
 
     // 极速灰度转换 + 整数锐化 + LUT 曝光 + JPEG 压缩
-    fast_enhance_and_compress(&rectified_rgb, MAX_FILE_BYTES)
+    fast_enhance_and_compress(&rectified_rgb)
 }
 
 /// 便捷文件路径入口（桌面端本地调试可直接传入图片路径）
