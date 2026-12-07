@@ -34,8 +34,7 @@ const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
 const MIN_LONG_SIDE: u32 = 960;
 const MAX_LONG_SIDE: u32 = 1440;
 const NETWORK_STRIDE: u32 = 8;
-const OUTPUT_MAX_LONG_SIDE: u32 = 1800;
-const MAX_FILE_BYTES: usize = 300 * 1024;
+const OUTPUT_MAX_LONG_SIDE: u32 = 896;
 
 /// 全局单例缓存：ONNX Runtime Environment（单进程严格只允许构建一次）
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
