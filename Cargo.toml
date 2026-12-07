@@ -7,7 +7,7 @@ repository = "[https://github.com/sankuchuari/vocab_imageprep](https://github.co
 homepage = "[https://github.com/sankuchuari/vocab_imageprep](https://github.com/sankuchuari/vocab_imageprep)"
 documentation = "[https://docs.rs/vocab_imageprep](https://docs.rs/vocab_imageprep)"
 license = "BSD-3-Clause"
-readme = "readme.md"
+readme = "README.md"
 keywords = ["ocr", "onnx", "image-processing","doc-rectification"]
 categories = ["multimedia::images", "computer-vision"]
 

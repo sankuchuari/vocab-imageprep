@@ -1,7 +1,7 @@
 //! 端到端文档图像矫正与 OCR 文字识别引擎入口（`rlib`）。
 #![doc(html_logo_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png")]
 #![doc(html_favicon_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png")]
-#![doc = include_str!("../readme.md")]
+#![doc = include_str!("./.md")]
 //!
 //! 集成基于 ONNX Runtime 的文档曲面矫正引擎（`DOC` / UVDoc）与基于 RTen 的轻量级文字识别引擎（`OCR` / PP-OCRv6），
 //! 全链路采用内存零落盘流转，支持桌面端与移动端多平台并发推理。
