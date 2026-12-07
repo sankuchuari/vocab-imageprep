@@ -11,7 +11,7 @@ use std::{fs, path::Path, sync::OnceLock, io::Cursor};
 
 use anyhow::{Context, Result, anyhow, bail};
 use image::{
-    ColorType, GrayImage, RgbImage,
+    ColorType, GrayImage, RgbImage, ImageReader, Limits,
     codecs::bmp::BmpEncoder,
     imageops::{self, FilterType},
 };
