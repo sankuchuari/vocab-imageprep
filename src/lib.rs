@@ -14,8 +14,21 @@ use std::path::Path;
 use anyhow::Result;
 
 pub use DOC::{doc_main, doc_main_from_path};
-pub use OCR::set_model_cache_dir;
+pub use OCR::{OcrResponse, TextBlock, ocr_main_structured, set_model_cache_dir};
 pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskObserver};
+
+/// `rlib` 文件路径结构化主入口（直接返回 [`OcrResponse`]，避免 JSON 序列化/反序列化开销）。
+pub fn process_image<P: AsRef<Path>>(image_path: P) -> Result<OcrResponse> {
+    let processed_img_bytes = doc_main_from_path(image_path)?;
+    OCR::ocr_main_structured(processed_img_bytes)
+}
+
+/// `rlib` 内存字节流结构化主入口（直接返回 [`OcrResponse`]）。
+pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
+    let processed_img_bytes = DOC::doc_main(img_bytes)?;
+    OCR::ocr_main_structured(processed_img_bytes)
+}
+
 
 /// 双引擎并发预热入口。
 ///
