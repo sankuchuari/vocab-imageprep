@@ -488,7 +488,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 2. 通过 Deref / DerefMut 像 &mut Session 一样用。MutexGuard<'_, Session> 实现了 DerefMut<Target = Session>，
     //    所以可以直接把它当成 &mut Session 传给 session.run(...)（或者通过 &mut *guard 显式拿到 &mut Session）
     // 3. 离开作用域或显式 drop(guard) 时自动解锁。一旦 guard 被释放，锁就会立刻解开
-    let mut session = session_mutex.lock();
+    let mut guard = session_mutex.lock();
 
     // 从加载好的 ONNX 模型 Session 里，取出“第 1 个输入节点”的名字，并复制成独立的 String 保存到 input_name 中，
     // 方便后面调用 session.run(...) 时把输入张量传给正确的输入端口：
