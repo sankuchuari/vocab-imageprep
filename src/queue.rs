@@ -3,7 +3,7 @@
 //! 提供有界后台单线程推理队列（[`InferenceQueue`]），支持任务的非阻塞提交、
 //! 协作式取消（[`CancelToken`]）以及基于观察者模式的细粒度进度回调（[`TaskObserver`]）。
 
-use crate::{DOC, OCR};
+use crate::{doc, ocr};
 use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use std::sync::{
@@ -208,8 +208,8 @@ impl InferenceQueue {
         // 阶段 2：文档曲面矫正与灰度增强（UVDoc，进度 35%）
         job.observer.on_progress(id, ProcessStage::Rectifying, 0.35);
         let bmp_bytes = match &job.input {
-            ImageInput::Path(p) => DOC::doc_main_from_path(p),
-            ImageInput::Bytes(b) => DOC::doc_main(b),
+            ImageInput::Path(p) => doc::doc_main_from_path(p),
+            ImageInput::Bytes(b) => doc::doc_main(b),
         };
 
         let bmp_bytes = match bmp_bytes {
@@ -229,7 +229,7 @@ impl InferenceQueue {
 
         // 阶段 3：文字检测与识别（PP-OCRv6，进度 70% -> 100%）
         job.observer.on_progress(id, ProcessStage::Recognizing, 0.70);
-        match OCR::ocr_main(bmp_bytes) {
+        match ocr::ocr_main(bmp_bytes) {
             Ok(json) => {
                 job.observer.on_progress(id, ProcessStage::Completed, 1.0);
                 job.observer.on_finished(id, Ok(json));

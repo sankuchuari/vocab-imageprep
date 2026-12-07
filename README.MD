@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/logo.png" width="1024" height="1024" alt="vocab-imageprep logo" />
+<img src="https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png" width="200" height="200" alt="vocab-imageprep logo" />
 
 # vocab-imageprep
 
