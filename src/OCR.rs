@@ -149,6 +149,11 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 /// 特性：1. 版本目录隔离：缓存目录名拼接 CARGO_PKG_VERSION，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存
 ///      2. 原子写入替换：先写入带当前进程 PID 后缀的 .tmp 临时文件，写完后再调用 fs::rename 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
+
+    let base_dir = CUSTOM_CACHE_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(std::env::temp_dir);
     // 拼接 crate 版本号构建隔离缓存目录
     let cache_dir = std::env::temp_dir().join(format!(
         "vocab_imageprep_models_v{}",
