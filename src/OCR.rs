@@ -98,7 +98,7 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
 
     let response = OcrResponse {
         elapsed_ms: start.elapsed().as_millis(),
-        full_text: lines.join("\n"),
+        full_text,
         blocks,
     };
 
