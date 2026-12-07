@@ -263,41 +263,66 @@ mod linux_loader {
     use std::path::{Path, PathBuf};
     use anyhow::{Context, Result, bail};
 
-    /// 解析 `libonnxruntime.so` 路径的优先级策略：
-    /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`
+    /// 校验候选动态库路径是否为真实存在的普通文件，并返回规范化后的绝对路径。
+    fn validate_dylib_candidate(path: &Path) -> Option<PathBuf> {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        let meta = std::fs::metadata(&canonical).ok()?;
+        if meta.is_file() {
+            Some(canonical)
+        } else {
+            None
+        }
+    }
+
+    /// 解析 `libonnxruntime.so` 的受信任绝对路径：
+    /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`（必须是已存在的普通文件）
     /// 2. 可执行文件同级目录下的 `./libonnxruntime.so`（适用于生产打包分发）
-    /// 3. 开发环境 `environment/linux-x64-{cuda|rocm|cpu}/libonnxruntime.so`（根据本机显卡自动选择）
-    pub(crate) fn resolve_ort_dylib_path() -> PathBuf {
-        // 1. 环境变量优先
+    /// 3. 开发环境 `environment/linux-x64-{cuda|rocm|cpu}/libonnxruntime.so`
+    /// 4. 受信任的 Linux 系统库目录（`/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`）
+    pub(crate) fn resolve_ort_dylib_path() -> Result<PathBuf> {
+        // 1. 环境变量优先（若显式指定但路径无效则直接报错，避免静默回退到意外版本）
         if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
-            let p = PathBuf::from(env_path);
-            if p.exists() {
-                return p;
-            }
+            let p = PathBuf::from(&env_path);
+            return validate_dylib_candidate(&p).with_context(|| {
+                format!("环境变量 ORT_DYLIB_PATH 指定的动态库无效或不存在: {env_path}")
+            });
         }
 
         // 2. 生产发行包：可执行文件同级目录
-        if let Ok(mut exe_dir) = std::env::current_exe() {
-            exe_dir.pop();
+        if let Ok(exe_path) = std::env::current_exe()
+            && let Some(exe_dir) = exe_path.parent()
+        {
             let candidate = exe_dir.join("libonnxruntime.so");
-            if candidate.exists() {
-                return candidate;
+            if let Some(valid) = validate_dylib_candidate(&candidate) {
+                return Ok(valid);
             }
         }
 
-        // 3. 本地开发阶段：自动探测本机显卡并回退到项目内的 environment/ 目录
+        // 3. 本地开发阶段：自动探测本机显卡并查找项目内的 environment/ 目录
         let subdir = detect_linux_gpu_subdir();
         let dev_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("environment")
             .join(subdir)
             .join("libonnxruntime.so");
-
-        if dev_candidate.exists() {
-            return dev_candidate;
+        if let Some(valid) = validate_dylib_candidate(&dev_candidate) {
+            return Ok(valid);
         }
 
-        // 兜底交由系统默认动态链接器路径（如 /usr/lib/libonnxruntime.so）
-        PathBuf::from("libonnxruntime.so")
+        // 4. 受信任的系统标准库目录（禁止裸文件名回退到 CWD 搜索）
+        const TRUSTED_SYS_DIRS: &[&str] = &[
+            "/usr/local/lib/libonnxruntime.so",
+            "/usr/lib/libonnxruntime.so",
+            "/usr/lib/x86_64-linux-gnu/libonnxruntime.so",
+        ];
+        for sys_path in TRUSTED_SYS_DIRS {
+            if let Some(valid) = validate_dylib_candidate(Path::new(sys_path)) {
+                return Ok(valid);
+            }
+        }
+
+        bail!(
+            "未在受信任路径找到 libonnxruntime.so，请通过环境变量 ORT_DYLIB_PATH 指定其绝对路径"
+        )
     }
 
     /// 零外部依赖探测 Linux 机器显卡类型（读取 PCI 设备厂商 ID 与设备节点）。
