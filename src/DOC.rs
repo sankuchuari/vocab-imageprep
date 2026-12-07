@@ -398,8 +398,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
 
     // 通过.lock() 获取可变 Session 守卫
     let mut session = session_mutex
-        .lock()
-        .map_err(|e| anyhow!("获取 ONNX Session 锁失败: {e}"))?;
+        .lock();
     // 调用 session_mutex.lock() 后，在标准库 std::sync::Mutex 中 lock() 返回 LockResult<MutexGuard<'_, Session>>，处理锁中毒后拿到的是 MutexGuard<'_, Session>）
     // 1. 它是一个 RAII guard，只要这个 guard 还在当前作用域内，当前线程就独占着这把锁
     // 2. 通过 Deref / DerefMut 像 &mut Session 一样用。 MutexGuard<'_, Session> 实现了 DerefMut<Target Session>，所以可以直接把它当成 &mut Session 传给 session.run(...)（或者通过 &mut *guard 显式拿到 &mut Session）
