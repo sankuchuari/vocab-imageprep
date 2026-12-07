@@ -419,6 +419,12 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
         .to_rgb8();
     // 通过 RgbImage::dimensions(&self) 获取原图宽高
     let (orig_w, orig_h) = orig_img.dimensions();
+
+    // 防止损坏图像导致后续 compute_optimal_size 出现 0 除 NaN
+    if orig_w == 0 || orig_h == 0 {
+        bail!("输入图像尺寸无效（width={orig_w}, height={orig_h}）");
+    }
+
     // 调用 compute_optimal_size(orig_w, orig_h) 得到模型推理尺寸 (opt_w, opt_h)
     let (opt_w, opt_h) = compute_optimal_size(orig_w, orig_h);
     // 调用 compute_quality_aware_output_size 根据输入字节流与图像质量动态决定输出尺寸
