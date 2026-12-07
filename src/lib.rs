@@ -1,21 +1,32 @@
+//! 端到端文档图像矫正与 OCR 文字识别引擎入口（`rlib`）。
+//!
+//! 集成基于 ONNX Runtime 的文档曲面矫正引擎（`DOC` / UVDoc）与基于 RTen 的轻量级文字识别引擎（`OCR` / PP-OCRv6），
+//! 全链路采用内存零落盘流转，支持桌面端与移动端多平台并发推理。
+
 #[allow(non_snake_case)]
 pub mod DOC;
 #[allow(non_snake_case)]
 pub mod OCR;
 mod queue;
 
+use std::path::Path;
+
+use anyhow::Result;
+
 pub use DOC::{doc_main, doc_main_from_path};
 pub use OCR::set_model_cache_dir;
 pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskObserver};
 
-use anyhow::Result;
-use std::path::Path;
-
-/// 函数说明
-/// 描述：双引擎并发预热入口
-/// 作用：在下游应用启动阶段（如后台初始化线程）提前并行加载 DOC（ONNX Runtime）与 OCR（RustO/RTen）模型进全局单例缓存，消除首张图片推理的冷启动延迟
-/// 特性：1. 并行初始化：通过 std::thread::scope 启动两个作用域线程同步拉起 DOC::warmup 与 OCR::warmup，相比串行加载可缩短约 35%~45% 的冷启动耗时
-///      2. 异常传播：任一引擎初始化失败或线程发生 panic 时立即向上返回 Err，不会静默吞掉错误
+/// 双引擎并发预热入口。
+///
+/// # 描述
+/// 在下游应用启动阶段（如后台初始化线程）提前并行加载 `DOC`（ONNX Runtime）与 `OCR`（RustO / RTen）模型进全局单例缓存，
+/// 消除首张图片推理的冷启动延迟。
+///
+/// # 特性
+/// 1. **并行初始化**：通过 [`std::thread::scope`] 启动两个作用域线程同步拉起 [`DOC::warmup`] 与 [`OCR::warmup`]，
+///    相比串行加载可缩短约 35%~45% 的冷启动耗时。
+/// 2. **异常传播**：任一引擎初始化失败或线程发生 panic 时立即向上返回 `Err`，不会静默吞掉错误。
 pub fn warmup() -> Result<()> {
     // 创建作用域线程池（std::thread::scope），保证两个子线程在函数返回前全部结束并安全回收
     std::thread::scope(|s| {
@@ -27,19 +38,25 @@ pub fn warmup() -> Result<()> {
         doc_handle
             .join()
             .map_err(|_| anyhow::anyhow!("DOC 预热线程 panic"))??;
+
         // 等待 OCR 预热完成并解包双重 Result
         ocr_handle
             .join()
             .map_err(|_| anyhow::anyhow!("OCR 预热线程 panic"))??;
+
         Ok(())
     })
 }
 
-/// 函数说明
-/// 描述：rlib 文件路径主入口（端到端文档矫正与 OCR 识别）
-/// 作用：接收本地拍摄的图片文件路径，依次执行文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，最终输出结构化 JSON 字符串
-/// 特性：1. 零中间落盘：预处理结果以单通道无压缩 BMP 字节流直接在内存中流转，不产生临时图片文件
-///      2. 适用场景：适合桌面端 CLI 工具或本地文件批处理调用
+/// `rlib` 文件路径主入口（端到端文档矫正与 OCR 识别）。
+///
+/// # 描述
+/// 接收本地拍摄的图片文件路径，依次执行文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
+/// 最终输出结构化 JSON 字符串。
+///
+/// # 特性
+/// 1. **零中间落盘**：预处理结果以单通道无压缩 BMP 字节流直接在内存中流转，不产生临时图片文件。
+/// 2. **适用场景**：适合桌面端 CLI 工具或本地文件批处理调用。
 pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
     // 1. 读取图片文件并完成文档矫正、曝光增强、温和锐化与单通道 L8 BMP 编码
     let processed_img_bytes = doc_main_from_path(image_path)?;
@@ -48,11 +65,15 @@ pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
     OCR::ocr_main(processed_img_bytes)
 }
 
-/// 函数说明
-/// 描述：rlib 内存字节流主入口（端到端文档矫正与 OCR 识别）
-/// 作用：直接接收内存中的原始图片字节流（如 JPG/PNG），完成文档矫正与预处理后送入 OCR，返回结构化 JSON 字符串
-/// 特性：1. 全链路纯内存操作：从输入字节流到输出 JSON 全程无磁盘 I/O（除首次释放内置 OCR 模型文件外）
-///      2. 适用场景：适合 Android / iOS 相机帧、相册字节流或网络接口上传的数据流直接调用
+/// `rlib` 内存字节流主入口（端到端文档矫正与 OCR 识别）。
+///
+/// # 描述
+/// 直接接收内存中的原始图片字节流（如 JPG / PNG），完成文档矫正与预处理后送入 OCR，
+/// 返回结构化 JSON 字符串。
+///
+/// # 特性
+/// 1. **全链路纯内存操作**：从输入字节流到输出 JSON 全程无磁盘 I/O（除首次释放内置 OCR 模型文件外）。
+/// 2. **适用场景**：适合 Android / iOS 相机帧、相册字节流或网络接口上传的数据流直接调用。
 pub fn process_bytes_to_json(img_bytes: &[u8]) -> Result<String> {
     // 1. 执行文档矫正与单通道灰度增强，输出无压缩 BMP 字节流
     let processed_img_bytes = DOC::doc_main(img_bytes)?;

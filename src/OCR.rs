@@ -1,28 +1,45 @@
-use anyhow::{anyhow, Context, Result};
-use rusto::{DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, PostDetectionOptions, PreDetectionOptions, RustO};
-use serde::Serialize;
+//! 文本检测与识别模块（基于 RustO / RTen PP-OCRv6 模型）。
+//!
+//! # 核心特性
+//! - **编译期模型内嵌与按需释放**：将检测模型、识别模型与字符字典静态嵌入二进制，首次运行时原子释放至版本隔离缓存目录。
+//! - **管线精简加速**：关闭上游 `DOC` 模块已完成的曲面矫正、方向检测等前置模型，启用快速检测框评分过滤低置信度杂点。
+//! - **细粒度锁控制**：推理一结束立即释放全局 `Mutex<RustO>` 守卫，字符串拼接与 JSON 序列化不阻塞并发线程推理。
+
+use std::{fs, path::PathBuf, sync::OnceLock};
+
+use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::OnceLock,
+use rusto::{
+    DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, PostDetectionOptions,
+    PreDetectionOptions, RustO,
 };
+use serde::Serialize;
 
 /// 编译期直接将 OCR 检测模型、识别模型与字符字典打进 rlib 二进制产物中
 const OCR_DET_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_det.rten");
 const OCR_REC_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_rec.rten");
 const OCR_DICT_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_dict.txt");
 
+/// 自定义模型缓存根目录覆盖（需在首次初始化前通过 [`set_model_cache_dir`] 设置）
 static CUSTOM_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
-/// 函数说明
-/// 描述：内置 OCR 模型文件按需释放与版本隔离缓存
-/// 作用：将编译期通过 `include_bytes!` 嵌入二进制的检测模型、识别模型和字典释放到系统临时目录（`std::env::temp_dir()`），并返回三者的本地文件路径供 `RustO::initialize` 加载
-/// 特性：
-/// 1. 版本目录隔离：缓存目录名拼接 `CARGO_PKG_VERSION`，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存
-/// 2. 原子写入替换：先写入带当前进程 PID 后缀的 `.tmp` 临时文件，写完后再调用 `fs::rename` 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型
+
+/// 全局单例缓存：RustO OCR 实例（单进程严格只初始化一次，内部通过 Mutex 保证并发推理线程安全）
+static OCR_INSTANCE: OnceLock<Mutex<RustO>> = OnceLock::new();
+
+/// 设置内置 OCR 模型文件的释放缓存根目录。
+///
+/// # 描述
+/// 将编译期通过 `include_bytes!` 嵌入二进制的检测模型、识别模型和字典释放到指定目录（未设置时默认回退至 `std::env::temp_dir()`），
+/// 供 `RustO::initialize` 加载。
+///
+/// # 特性
+/// 1. **版本目录隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存。
+/// 2. **原子写入替换**：先写入带当前进程 PID 后缀的 `.tmp` 临时文件，写完后再调用 [`fs::rename`] 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型。
 ///
 /// # 移动端（Android）部署说明
-/// 在 Android 环境中，默认临时目录可能无写入权限。上层应用无需修改 Rust 接口，只需在首次加载 `.so` 库或调用 `warmup()` / `ocr_main()` 之前，通过 `Os.setenv` 将 `TMPDIR` 指向应用私有缓存目录（如 `codeCacheDir`）即可：
+/// 在 Android 环境中，默认临时目录可能无写入权限。上层应用既可调用此接口传入应用私有目录，
+/// 也可无需修改 Rust 接口，只需在首次加载 `.so` 库或调用 [`warmup`] / [`ocr_main`] 之前，
+/// 通过 `Os.setenv` 将 `TMPDIR` 指向应用私有缓存目录（如 `codeCacheDir`）即可：
 ///
 /// ## Kotlin 调用示例
 /// ```kotlin
@@ -60,23 +77,27 @@ pub fn set_model_cache_dir<P: Into<PathBuf>>(dir: P) {
     let _ = CUSTOM_CACHE_DIR.set(dir.into());
 }
 
-
-/// 全局单例缓存：RustO OCR 实例（单进程严格只初始化一次，内部通过 Mutex 保证并发推理线程安全）
-static OCR_INSTANCE: OnceLock<Mutex<RustO>> = OnceLock::new();
-
-/// 函数说明
-/// 描述：OCR 引擎预热接口
-/// 作用：触发内部单例初始化，提前将模型释放至缓存目录并加载进内存，供外部 warmup() 统一调用
+/// OCR 引擎预热接口。
+///
+/// # 作用
+/// 触发内部单例初始化，提前将模型释放至缓存目录并加载进内存，供外部 [`crate::warmup`] 统一调用。
 pub fn warmup() -> Result<()> {
     get_or_init_ocr().map(|_| ())
 }
 
-/// 函数说明
-/// 描述：懒加载与全局单例缓存入口
-/// 作用：保证整个进程内 RustO OCR 引擎只初始化一次并安全共享（&'static Mutex<RustO>）
-/// 返回值：成功时返回 &'static Mutex<RustO>（静态生命周期互斥锁包装的引擎引用），失败时返回 anyhow::Error
-/// 特性：1. 失败不污染单例状态：ensure_embedded_models 与 RustO::initialize 均在 get_or_init 之前执行；若中途因权限或磁盘异常失败会直接返回 Err，不会将错误状态写入 OnceLock，允许后续重试
-///      2. 并发互斥特性：detect_text 需要可变借用（&mut RustO），外层通过 Mutex 保证多线程调用时安全排队，并在推理完成后第一时间释放锁
+/// 懒加载与全局单例缓存入口。
+///
+/// # 作用
+/// 保证整个进程内 [`RustO`] OCR 引擎只初始化一次并安全共享（`&'static Mutex<RustO>`）。
+///
+/// # 返回值
+/// 成功时返回 `&'static Mutex<RustO>`（静态生命周期互斥锁包装的引擎引用），失败时返回 [`anyhow::Error`]。
+///
+/// # 特性
+/// 1. **失败不污染单例状态**：[`ensure_embedded_models`] 与 [`RustO::initialize`] 均在 `get_or_init` 之前执行；
+///    若中途因权限或磁盘异常失败会直接返回 `Err`，不会将错误状态写入 [`OnceLock`]，允许后续重试。
+/// 2. **并发互斥特性**：`detect_text` 需要可变借用（`&mut RustO`），外层通过 [`Mutex`] 保证多线程调用时安全排队，
+///    并在推理完成后第一时间释放锁。
 fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
     // 无锁原子读取：若已完成初始化则直接返回缓存引用，跳过后续文件检查与模型加载
     if let Some(mutex) = OCR_INSTANCE.get() {
@@ -98,7 +119,7 @@ fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
 pub struct TextBlock {
     pub text: String,
     pub confidence: f32,
-    /// 四点顺时针坐标: [[x1, y1], [x2, y2], [x3, y3], [x4, y4]]
+    /// 四点顺时针坐标: `[[x1, y1], [x2, y2], [x3, y3], [x4, y4]]`
     pub box_points: [(f32, f32); 4],
 }
 
@@ -110,11 +131,16 @@ pub struct OcrResponse {
     pub blocks: Vec<TextBlock>,
 }
 
-/// 函数说明
-/// 描述：OCR 文本检测与识别主入口
-/// 作用：接收上游 DOC 模块输出的预处理图像字节流（如单通道 BMP），执行 DBNet 文本检测与 CRNN 文本识别，最终返回包含耗时、全文及文本框坐标的 JSON 字符串
-/// 特性：1. 关闭冗余管线：由于上游 UVDoc 已完成曲面矫正与方向对齐，此处显式关闭 auto_unwarp、orientation_detection 等内置前置模型，大幅降低推理耗时
-///      2. 提前释放互斥锁：detect_text 推理一结束立即调用 drop(ocr) 解锁，后续结果拼接与 JSON 序列化不阻塞其他线程的推理请求
+/// OCR 文本检测与识别主入口。
+///
+/// # 作用
+/// 接收上游 `DOC` 模块输出的预处理图像字节流（如单通道 BMP），执行 DBNet 文本检测与 CRNN 文本识别，
+/// 最终返回包含耗时、全文及文本框坐标的 JSON 字符串。
+///
+/// # 特性
+/// 1. **关闭冗余管线**：由于上游 UVDoc 已完成曲面矫正与方向对齐，此处显式关闭 `auto_unwarp`、`orientation_detection`
+///    等内置前置模型，大幅降低推理耗时。
+/// 2. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(ocr)` 解锁，后续结果拼接与 JSON 序列化不阻塞其他线程的推理请求。
 pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
     let start = std::time::Instant::now();
 
@@ -148,10 +174,7 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
     };
 
     // 直接将内存字节流所有权移交 ImageSource::Bytes 执行检测与识别
-    let result = ocr.detect_text(
-        &ImageSource::Bytes(processed_img_bytes),
-        &options,
-    )?;
+    let result = ocr.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
 
     // 显式提前释放锁，后续纯 CPU 字符串与 JSON 组装不阻塞其他线程推理
     drop(ocr);
@@ -191,17 +214,21 @@ pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
     serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
 }
 
-/// 函数说明
-/// 描述：内置 OCR 模型文件按需释放与版本隔离缓存
-/// 作用：将编译期通过 include_bytes! 嵌入二进制的检测模型、识别模型和字典释放到系统临时目录，并返回三者的本地文件路径供 RustO::initialize 加载
-/// 特性：1. 版本目录隔离：缓存目录名拼接 CARGO_PKG_VERSION，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存
-///      2. 原子写入替换：先写入带当前进程 PID 后缀的 .tmp 临时文件，写完后再调用 fs::rename 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型
+/// 内置 OCR 模型文件按需释放与版本隔离缓存。
+///
+/// # 作用
+/// 将编译期通过 `include_bytes!` 嵌入二进制的检测模型、识别模型和字典释放到缓存目录（优先使用 [`CUSTOM_CACHE_DIR`]，
+/// 否则使用系统临时目录），并返回三者的本地文件路径供 `RustO::initialize` 加载。
+///
+/// # 特性
+/// 1. **版本目录隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存。
+/// 2. **原子写入替换**：先写入带当前进程 PID 后缀的 `.tmp` 临时文件，写完后再调用 [`fs::rename`] 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型。
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
-
     let base_dir = CUSTOM_CACHE_DIR
         .get()
         .cloned()
         .unwrap_or_else(std::env::temp_dir);
+
     // 拼接 crate 版本号构建隔离缓存目录
     let cache_dir = base_dir.join(format!(
         "vocab_imageprep_models_v{}",
