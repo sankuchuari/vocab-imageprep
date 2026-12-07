@@ -474,7 +474,7 @@ fn postprocess_to_gray(
     data: &[f32],
     width: u32,
     height: u32,
-) -> GrayImage {
+) -> Result<GrayImage> {
     // 计算单通道像素数与分配单通道目标缓冲区
     let w = width as usize;
     let h = height as usize;
