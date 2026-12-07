@@ -155,7 +155,7 @@ impl InferenceQueue {
     pub fn submit<O: TaskObserver>(
         &self,
         input: ImageInput,
-        mut observer: O,
+        observer: O,
     ) -> Result<(TaskId, CancelToken)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let cancel_token = CancelToken::new();
