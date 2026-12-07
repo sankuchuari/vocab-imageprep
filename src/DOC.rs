@@ -380,7 +380,7 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>> {
 }
 
 /// 函数说明
-/// 描述：文档图像矫正、锐化、曝光增强与 8 位灰度压缩主入口（全平台通用，模型已内置并单例缓存）
+/// 描述：文档图像矫正、曝光增强、温和锐化与单通道 8 位灰度无压缩 BMP 编码主入口（全平台通用，模型已内置并单例缓存）
 pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 获取并锁定推理 Session
     // 调用 get_or_init_session()? 获取全局单例中的 &'static Mutex<Session>
@@ -394,11 +394,10 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     let mut session = session_mutex
         .lock()
         .map_err(|e| anyhow!("获取 ONNX Session 锁失败: {e}"))?;
-    //调用 session_mutex.lock() 后，在标准库 std::sync::Mutex 中 lock() 返回 LockResult<MutexGuard<'_, Session>>，处理锁中毒后拿到的是 MutexGuard<'_, Session>）
+    // 调用 session_mutex.lock() 后，在标准库 std::sync::Mutex 中 lock() 返回 LockResult<MutexGuard<'_, Session>>，处理锁中毒后拿到的是 MutexGuard<'_, Session>）
     // 1. 它是一个 RAII guard，只要这个 guard 还在当前作用域内，当前线程就独占着这把锁
     // 2. 通过 Deref / DerefMut 像 &mut Session 一样用。 MutexGuard<'_, Session> 实现了 DerefMut<Target Session>，所以可以直接把它当成 &mut Session 传给 session.run(...)（或者通过 &mut *guard 显式拿到 &mut Session）
     // 3. 离开作用域或显式 drop(guard) 时自动解锁。一旦 guard 被释放，锁就会立刻解开
-
 
     // 从加载好的 ONNX 模型 Session 里，取出“第 1 个输入节点”的名字，并复制成独立的 String 保存到 input_name 中，方便后面调用 session.run(...) 时把输入张量传给正确的输入端口
     // 1. session.inputs()：获取当前 ONNX Session 的输入元数据列表（模型导出时定义了几个输入节点，这里就列出它们的描述信息，而不是已经算出来的像素数据）
@@ -419,37 +418,27 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 调用 compute_quality_aware_output_size 根据输入字节流与图像质量动态决定输出尺寸
     let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
 
-    // 执行推理与尺寸对齐
-    // run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h)
-    let rectified_rgb = match run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h) {
-        Ok((out_data, out_w, out_h)) => {
-            // 成功后调用 postprocess(&out_data, out_w, out_h) 还原为 RgbImage
-            let rectified = postprocess(&out_data, out_w, out_h);
-            // 若 (out_w, out_h) 等于 (final_w, final_h) 直接使用，否则用 FilterType::Triangle 缩放到 (final_w, final_h)
-            if out_w == final_w && out_h == final_h {
-                rectified
-            } else {
-                imageops::resize(&rectified, final_w, final_h, FilterType::Triangle)
-            }
-        }
+    // 执行推理并直接输出单通道灰度图（省去 3 通道 RgbImage 分配与全图遍历）
+    let mut gray_img = match run_inference(&mut session, &input_name, &orig_img, opt_w, opt_h) {
+        Ok((out_data, out_w, out_h)) => postprocess_to_gray(&out_data, out_w, out_h),
         Err(_) => {
-            // 失败后判断 let is_portrait = orig_h > orig_w
+            // 失败后判断是否为竖图
             let is_portrait = orig_h > orig_w;
-            // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则克隆原图为 working
+            // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则直接转移 orig_img 所有权为 working
             let working = if is_portrait {
                 imageops::rotate90(&orig_img)
             } else {
-                orig_img.clone()
+                orig_img
             };
-            // 固定以 712 x 488 调用 run_inference 并 postprocess
+            // 固定以 712 x 488 调用 run_inference 并一步转为单通道灰度图
             let (out_data, out_w, out_h) =
                 run_inference(&mut session, &input_name, &working, 712, 488)?;
-            let mut rectified = postprocess(&out_data, out_w, out_h);
-            // 若之前旋转过则用 imageops::rotate270 还原方向，最后 Triangle 缩放到 (final_w, final_h)
+            let mut rectified_gray = postprocess_to_gray(&out_data, out_w, out_h);
+            // 若之前旋转过则用 imageops::rotate270 还原方向
             if is_portrait {
-                rectified = imageops::rotate270(&rectified);
+                rectified_gray = imageops::rotate270(&rectified_gray);
             }
-            imageops::resize(&rectified, final_w, final_h, FilterType::Triangle)
+            rectified_gray
         }
     };
 
