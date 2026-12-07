@@ -1,7 +1,8 @@
 //! 文本检测与识别模块（基于 RustO / RTen PP-OCRv6 模型）。
 //!
 //! # 核心特性
-//! - **编译期模型内嵌与按需释放**：将检测模型、识别模型与字符字典静态嵌入二进制，首次运行时原子释放至版本隔离缓存目录。
+//! - **编译期模型内嵌与按需释放**：将检测模型、识别模型与字符字典静态嵌入二进制，首次运行时原子释放至版本及用户隔离缓存目录，
+//!   并通过内容哈希与符号链接校验防止缓存污染。
 //! - **管线精简加速**：关闭上游 `DOC` 模块已完成的曲面矫正、方向检测等前置模型，启用快速检测框评分过滤低置信度杂点。
 //! - **细粒度锁控制**：推理一结束立即释放全局 `Mutex<RustO>` 守卫，字符串拼接与 JSON 序列化不阻塞并发线程推理。
 
@@ -40,8 +41,10 @@ pub(crate) fn is_warmed_up() -> bool {
 /// 供 `RustO::initialize` 加载。
 ///
 /// # 特性
-/// 1. **版本目录隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存。
-/// 2. **原子写入替换**：先写入带当前进程 PID 后缀的 `.tmp` 临时文件，写完后再调用 [`fs::rename`] 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型。
+/// 1. **版本与用户隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`（在共享临时目录下还追加用户标识并收紧权限为 `0700`），
+///    每次发版自动启用新目录，防止多用户目录抢占与旧版本缓存命中。
+/// 2. **原子写入与内容指纹校验**：通过长度 + 64 位 FNV-1a 内容哈希校验缓存完整性；需要更新时先写入带当前进程 PID 后缀的 `.tmp` 临时文件，
+///    写完后再调用 [`fs::rename`] 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型。
 ///
 /// # 移动端（Android）部署说明
 /// 在 Android 环境中，默认临时目录可能无写入权限。上层应用既可调用此接口传入应用私有目录，
@@ -92,85 +95,6 @@ pub fn warmup() -> Result<()> {
     get_or_init_ocr().map(|_| ())
 }
 
-/// 查询 OCR 推理引擎是否已完成初始化预热
-pub(crate) fn is_warmed_up() -> bool {
-    OCR_INSTANCE.get().is_some()
-}
-
-/// 计算字节切片的 64 位 FNV-1a 内容指纹（零外部依赖，用于校验缓存模型完整性）
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-/// OCR 文本检测与识别结构化主入口（直接返回 [`OcrResponse`] 结构体，免去调用方二次反序列化）。
-pub fn ocr_main_structured(processed_img_bytes: Vec<u8>) -> Result<OcrResponse> {
-    let start = std::time::Instant::now();
-
-    let ocr_mutex = get_or_init_ocr()?;
-    let mut guard = ocr_mutex.lock();
-
-    let options = OcrRunOptions {
-        auto_unwarp: Some(false),
-        layout_reading: Some(false),
-        orientation_detection: Some(false),
-        line_classification: Some(false),
-        pre_detection: Some(PreDetectionOptions {
-            target_max_side: Some(960),
-            ..Default::default()
-        }),
-        post_detection: Some(PostDetectionOptions {
-            box_threshold: Some(0.6),
-            score_mode: Some("fast".to_string()),
-            min_side_len: Some(6.0),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-
-    let result = guard.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
-    drop(guard);
-
-    let (full_text, blocks) = match result {
-        DetectTextResult::Structured(items) => {
-            let mut blocks = Vec::with_capacity(items.len());
-            for item in items {
-                blocks.push(TextBlock {
-                    text: item.text,
-                    confidence: item.score,
-                    box_points: item.box_points,
-                });
-            }
-
-            let full_text = blocks
-                .iter()
-                .map(|b| b.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            (full_text, blocks)
-        }
-        DetectTextResult::Spatial(spatial_text) => (spatial_text, Vec::new()),
-    };
-
-    Ok(OcrResponse {
-        elapsed_ms: start.elapsed().as_millis(),
-        full_text,
-        blocks,
-    })
-}
-
-/// OCR 文本检测与识别主入口（返回序列化后的 JSON 字符串）。
-pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
-    let response = ocr_main_structured(processed_img_bytes)?;
-    serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
-}
-
-
 /// 懒加载与全局单例缓存入口。
 ///
 /// # 作用
@@ -201,7 +125,7 @@ fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
 }
 
 /// 单个识别文本块的结构化输出模型
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TextBlock {
     pub text: String,
     pub confidence: f32,
@@ -209,96 +133,112 @@ pub struct TextBlock {
     pub box_points: [(f32, f32); 4],
 }
 
-/// OCR 识别接口最终序列化的 JSON 顶层结构
-#[derive(Serialize)]
+/// OCR 识别接口最终序列化的顶层结构
+#[derive(Debug, Clone, Serialize)]
 pub struct OcrResponse {
     pub elapsed_ms: u128,
     pub full_text: String,
     pub blocks: Vec<TextBlock>,
 }
 
-// /// OCR 文本检测与识别主入口。
-// ///
-// /// # 作用
-// /// 接收上游 `DOC` 模块输出的预处理图像字节流（如单通道 BMP），执行 DBNet 文本检测与 CRNN 文本识别，
-// /// 最终返回包含耗时、全文及文本框坐标的 JSON 字符串。
-// ///
-// /// # 特性
-// /// 1. **关闭冗余管线**：由于上游 UVDoc 已完成曲面矫正与方向对齐，此处显式关闭 `auto_unwarp`、`orientation_detection`
-// ///    等内置前置模型，大幅降低推理耗时。
-// /// 2. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(ocr)` 解锁，后续结果拼接与 JSON 序列化不阻塞其他线程的推理请求。
-// pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
-//     let start = std::time::Instant::now();
-//
-//     // 1. 获取全局缓存的 RustO 实例并加锁获取可变守卫
-//     let ocr_mutex = get_or_init_ocr()?;
-//     let mut ocr = ocr_mutex.lock();
-//
-//     // 2. 定制推理参数：关闭上游已处理的步骤，并过滤低置信度杂点框以减少无效 rec 识别次数
-//     let options = OcrRunOptions {
-//         // 彻底关闭上游已完成的冗余模型步骤（曲面矫正、版面分析、方向检测、行分类）
-//         auto_unwarp: Some(false),
-//         layout_reading: Some(false),
-//         orientation_detection: Some(false),
-//         line_classification: Some(false),
-//
-//         // 检测前直接限制进入 DBNet 的最大边长，控制检测网络计算量
-//         pre_detection: Some(PreDetectionOptions {
-//             target_max_side: Some(960),
-//             ..Default::default()
-//         }),
-//
-//         // 检测后启用 fast 评分模式 + 过滤杂点小框，直接减少后续识别网络（rec）调用次数
-//         post_detection: Some(PostDetectionOptions {
-//             box_threshold: Some(0.6),
-//             score_mode: Some("fast".to_string()),
-//             min_side_len: Some(6.0),
-//             ..Default::default()
-//         }),
-//
-//         ..Default::default()
-//     };
-//
-//     // 直接将内存字节流所有权移交 ImageSource::Bytes 执行检测与识别
-//     let result = ocr.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
-//
-//     // 显式提前释放锁，后续纯 CPU 字符串与 JSON 组装不阻塞其他线程推理
-//     drop(ocr);
-//
-//     // 3. 解析识别结果并组装结构化文本块
-//     let (full_text, blocks) = match result {
-//         DetectTextResult::Structured(items) => {
-//             // 预分配容量，避免动态扩容带来的内存重分配
-//             let mut blocks = Vec::with_capacity(items.len());
-//             for item in items {
-//                 blocks.push(TextBlock {
-//                     text: item.text, // 直接转移 String 所有权，零拷贝
-//                     confidence: item.score,
-//                     box_points: item.box_points,
-//                 });
-//             }
-//
-//             // 借用 blocks 内部的 &str 一次性拼接出 full_text，避免重复分配中间字符串
-//             let full_text = blocks
-//                 .iter()
-//                 .map(|b| b.text.as_str())
-//                 .collect::<Vec<_>>()
-//                 .join("\n");
-//
-//             (full_text, blocks)
-//         }
-//         DetectTextResult::Spatial(spatial_text) => (spatial_text, Vec::new()),
-//     };
-//
-//     // 4. 封装响应结构并序列化为 JSON 字符串
-//     let response = OcrResponse {
-//         elapsed_ms: start.elapsed().as_millis(),
-//         full_text,
-//         blocks,
-//     };
-//
-//     serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
-// }
+/// OCR 文本检测与识别结构化主入口。
+///
+/// # 作用
+/// 接收上游 `DOC` 模块输出的预处理图像字节流（如单通道 BMP），执行 DBNet 文本检测与 CRNN 文本识别，
+/// 直接返回包含耗时、全文及文本框坐标的 [`OcrResponse`] 结构体，供 Rust 调用方免去二次 JSON 反序列化。
+///
+/// # 特性
+/// 1. **关闭冗余管线**：由于上游 UVDoc 已完成曲面矫正与方向对齐，此处显式关闭 `auto_unwarp`、`orientation_detection`
+///    等内置前置模型，大幅降低推理耗时。
+/// 2. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(guard)` 解锁，后续结果拼接不阻塞其他线程的推理请求。
+pub fn ocr_main_structured(processed_img_bytes: Vec<u8>) -> Result<OcrResponse> {
+    let start = std::time::Instant::now();
+
+    // 1. 获取全局缓存的 RustO 实例并加锁获取可变守卫
+    let ocr_mutex = get_or_init_ocr()?;
+    let mut guard = ocr_mutex.lock();
+
+    // 2. 定制推理参数：关闭上游已处理的步骤，并过滤低置信度杂点框以减少无效 rec 识别次数
+    let options = OcrRunOptions {
+        // 彻底关闭上游已完成的冗余模型步骤（曲面矫正、版面分析、方向检测、行分类）
+        auto_unwarp: Some(false),
+        layout_reading: Some(false),
+        orientation_detection: Some(false),
+        line_classification: Some(false),
+
+        // 检测前直接限制进入 DBNet 的最大边长，控制检测网络计算量
+        pre_detection: Some(PreDetectionOptions {
+            target_max_side: Some(960),
+            ..Default::default()
+        }),
+
+        // 检测后启用 fast 评分模式 + 过滤杂点小框，直接减少后续识别网络（rec）调用次数
+        post_detection: Some(PostDetectionOptions {
+            box_threshold: Some(0.6),
+            score_mode: Some("fast".to_string()),
+            min_side_len: Some(6.0),
+            ..Default::default()
+        }),
+
+        ..Default::default()
+    };
+
+    // 直接将内存字节流所有权移交 ImageSource::Bytes 执行检测与识别
+    let result = guard.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
+
+    // 显式提前释放锁，后续纯 CPU 字符串与结构体组装不阻塞其他线程推理
+    drop(guard);
+
+    // 3. 解析识别结果并组装结构化文本块
+    let (full_text, blocks) = match result {
+        DetectTextResult::Structured(items) => {
+            // 预分配容量，避免动态扩容带来的内存重分配
+            let mut blocks = Vec::with_capacity(items.len());
+            for item in items {
+                blocks.push(TextBlock {
+                    text: item.text, // 直接转移 String 所有权，零拷贝
+                    confidence: item.score,
+                    box_points: item.box_points,
+                });
+            }
+
+            // 借用 blocks 内部的 &str 一次性拼接出 full_text，避免重复分配中间字符串
+            let full_text = blocks
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            (full_text, blocks)
+        }
+        DetectTextResult::Spatial(spatial_text) => (spatial_text, Vec::new()),
+    };
+
+    Ok(OcrResponse {
+        elapsed_ms: start.elapsed().as_millis(),
+        full_text,
+        blocks,
+    })
+}
+
+/// OCR 文本检测与识别主入口（JSON 序列化输出）。
+///
+/// # 作用
+/// 调用 [`ocr_main_structured`] 完成检测与识别，并将结果序列化为 JSON 字符串。
+pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
+    let response = ocr_main_structured(processed_img_bytes)?;
+    serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
+}
+
+/// 计算字节切片的 64 位 FNV-1a 内容指纹（零外部依赖，用于校验缓存模型与字典完整性）。
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
 
 /// 内置 OCR 模型文件按需释放与版本隔离缓存。
 ///
@@ -307,20 +247,27 @@ pub struct OcrResponse {
 /// 否则使用系统临时目录），并返回三者的本地文件路径供 `RustO::initialize` 加载。
 ///
 /// # 特性
-/// 1. **版本目录隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`，每次发版自动启用新目录，彻底避免模型或字典更新后因文件字节长度巧合相同而命中旧缓存。
-/// 2. **原子写入替换**：先写入带当前进程 PID 后缀的 `.tmp` 临时文件，写完后再调用 [`fs::rename`] 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型。
+/// 1. **版本与用户隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`；未配置自定义私有目录时，在 Unix 共享临时目录下追加用户标识并收紧权限为 `0700`。
+/// 2. **防符号链接劫持与内容指纹校验**：拒绝指向符号链接的目录或文件；校验已存在文件的字节长度与 64 位 FNV-1a 内容哈希，
+///    不一致时通过 PID 临时文件原子写入替换。
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
     let (base_dir, is_custom_dir) = match CUSTOM_CACHE_DIR.get() {
         Some(dir) => (dir.clone(), true),
         None => (std::env::temp_dir(), false),
     };
 
-    // 若使用共享系统临时目录，在 Unix 下拼接 UID 隔离多用户空间，防止目录抢占
+    // 若使用共享系统临时目录，在 Unix 下拼接用户标识隔离多用户空间，防止同机其他用户抢占目录名
     let dir_name = if !is_custom_dir {
         #[cfg(unix)]
         {
-            let uid = unsafe { std::env::var("UID").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "default".into()) };
-            format!("vocab_imageprep_models_v{}_uid{}", env!("CARGO_PKG_VERSION"), uid)
+            let user_tag = std::env::var("UID")
+                .or_else(|_| std::env::var("USER"))
+                .unwrap_or_else(|_| "default".to_string());
+            format!(
+                "vocab_imageprep_models_v{}_u{}",
+                env!("CARGO_PKG_VERSION"),
+                user_tag
+            )
         }
         #[cfg(not(unix))]
         {
@@ -335,7 +282,7 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
         fs::create_dir_all(&cache_dir).context("创建临时模型缓存目录失败")?;
     }
 
-    // 校验目录本身不是恶意符号链接，并在 Unix 上收紧权限为 0700
+    // 校验目录本身不是符号链接，并在 Unix 上收紧权限为 0700
     let dir_meta = fs::symlink_metadata(&cache_dir).context("读取模型缓存目录元数据失败")?;
     anyhow::ensure!(
         !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
@@ -348,7 +295,7 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
         let _ = fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700));
     }
 
-    // 校验目标文件：拒绝符号链接 + 比对字节长度与 FNV-1a 内容哈希
+    // 闭包 write_if_needed：拒绝符号链接 + 检查长度与 FNV-1a 内容哈希，不一致则通过 PID 临时文件原子写入
     let write_if_needed = |name: &str, data: &[u8]| -> Result<PathBuf> {
         let path = cache_dir.join(name);
         let expected_hash = fnv1a_64(data);
@@ -379,13 +326,13 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
         Ok(path)
     };
 
+    // 依次校验并释放检测模型、识别模型与字符字典
     let det = write_if_needed("ppocrv6_small_det.rten", OCR_DET_BYTES)?;
     let rec = write_if_needed("ppocrv6_small_rec.rten", OCR_REC_BYTES)?;
     let dict = write_if_needed("ppocrv6_small_dict.txt", OCR_DICT_BYTES)?;
 
     Ok((det, rec, dict))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -396,7 +343,7 @@ mod tests {
         let (det_path, rec_path, dict_path) =
             ensure_embedded_models().expect("释放内置 OCR 模型与字典应成功");
 
-        // 1. 验证路径包含当前 crate 版本号隔离目录（兼容 Unix 下拼接 _uid 后缀）
+        // 1. 验证路径包含当前 crate 版本号隔离目录（兼容 Unix 下拼接用户后缀）
         let expected_prefix = format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION"));
         assert!(
             det_path

@@ -17,19 +17,6 @@ pub use DOC::{doc_main, doc_main_from_path};
 pub use OCR::{OcrResponse, TextBlock, ocr_main_structured, set_model_cache_dir};
 pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskObserver};
 
-/// `rlib` 文件路径结构化主入口（直接返回 [`OcrResponse`]，避免 JSON 序列化/反序列化开销）。
-pub fn process_image<P: AsRef<Path>>(image_path: P) -> Result<OcrResponse> {
-    let processed_img_bytes = doc_main_from_path(image_path)?;
-    OCR::ocr_main_structured(processed_img_bytes)
-}
-
-/// `rlib` 内存字节流结构化主入口（直接返回 [`OcrResponse`]）。
-pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
-    let processed_img_bytes = DOC::doc_main(img_bytes)?;
-    OCR::ocr_main_structured(processed_img_bytes)
-}
-
-
 /// 双引擎并发预热入口。
 ///
 /// # 描述
@@ -37,12 +24,12 @@ pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
 /// 消除首张图片推理的冷启动延迟。
 ///
 /// # 特性
-/// 1. **并行初始化**：通过 [`std::thread::scope`] 启动两个作用域线程同步拉起 [`DOC::warmup`] 与 [`OCR::warmup`]，
+/// 1. **稳态无锁快路径**：若双引擎均已完成初始化，直接返回 `Ok(())`，避免推理队列处理每张图片时重复创建作用域线程。
+/// 2. **并行初始化**：通过 [`std::thread::scope`] 启动两个作用域线程同步拉起 [`DOC::warmup`] 与 [`OCR::warmup`]，
 ///    相比串行加载可缩短约 35%~45% 的冷启动耗时。
-/// 2. **异常传播**：任一引擎初始化失败或线程发生 panic 时立即向上返回 `Err`，不会静默吞掉错误。
+/// 3. **异常传播**：任一引擎初始化失败或线程发生 panic 时立即向上返回 `Err`，不会静默吞掉错误。
 pub fn warmup() -> Result<()> {
-
-    // 稳态快路径：双引擎均已初始化时直接返回，避免重复创建作用域线程
+    // 稳态快路径：双引擎均已初始化时直接返回，避免重复创建 OS 线程
     if DOC::is_warmed_up() && OCR::is_warmed_up() {
         return Ok(());
     }
@@ -67,7 +54,27 @@ pub fn warmup() -> Result<()> {
     })
 }
 
-/// `rlib` 文件路径主入口（端到端文档矫正与 OCR 识别）。
+/// `rlib` 文件路径结构化主入口（端到端文档矫正与 OCR 识别）。
+///
+/// # 描述
+/// 接收本地拍摄的图片文件路径，依次执行文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
+/// 直接返回结构化的 [`OcrResponse`]，免去 Rust 调用方二次反序列化 JSON 的开销。
+pub fn process_image<P: AsRef<Path>>(image_path: P) -> Result<OcrResponse> {
+    let processed_img_bytes = doc_main_from_path(image_path)?;
+    OCR::ocr_main_structured(processed_img_bytes)
+}
+
+/// `rlib` 内存字节流结构化主入口（端到端文档矫正与 OCR 识别）。
+///
+/// # 描述
+/// 直接接收内存中的原始图片字节流（如 JPG / PNG），完成文档矫正与预处理后送入 OCR，
+/// 直接返回结构化的 [`OcrResponse`]。
+pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
+    let processed_img_bytes = DOC::doc_main(img_bytes)?;
+    OCR::ocr_main_structured(processed_img_bytes)
+}
+
+/// `rlib` 文件路径主入口（端到端文档矫正与 OCR 识别，返回 JSON 字符串）。
 ///
 /// # 描述
 /// 接收本地拍摄的图片文件路径，依次执行文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
@@ -75,7 +82,7 @@ pub fn warmup() -> Result<()> {
 ///
 /// # 特性
 /// 1. **零中间落盘**：预处理结果以单通道无压缩 BMP 字节流直接在内存中流转，不产生临时图片文件。
-/// 2. **适用场景**：适合桌面端 CLI 工具或本地文件批处理调用。
+/// 2. **适用场景**：适合桌面端 CLI 工具、跨语言 FFI 胶水层或本地文件批处理调用。
 pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
     // 1. 读取图片文件并完成文档矫正、曝光增强、温和锐化与单通道 L8 BMP 编码
     let processed_img_bytes = doc_main_from_path(image_path)?;
@@ -84,7 +91,7 @@ pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
     OCR::ocr_main(processed_img_bytes)
 }
 
-/// `rlib` 内存字节流主入口（端到端文档矫正与 OCR 识别）。
+/// `rlib` 内存字节流主入口（端到端文档矫正与 OCR 识别，返回 JSON 字符串）。
 ///
 /// # 描述
 /// 直接接收内存中的原始图片字节流（如 JPG / PNG），完成文档矫正与预处理后送入 OCR，

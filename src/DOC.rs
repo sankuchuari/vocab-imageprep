@@ -5,13 +5,13 @@
 //! - **多平台硬件加速与平滑回退**：自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、
 //!   CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android），任何挂载或推理异常均平滑回退至 CPU。
 //! - **内存与算力极致优化**：ONNX 输出张量直接合并反归一化、BT.601 灰度化与曝光/对比度 LUT 映射，
-//!   跳过三通道 `RgbImage` 分配与二次全图遍历。
+//!   跳过三通道 `RgbImage` 分配与二次全图遍历，并直接消费张量切片避免输出缓冲拷贝。
 
-use std::{fs, path::Path, sync::OnceLock, io::Cursor};
+use std::{fs, io::Cursor, path::Path, sync::OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use image::{
-    ColorType, GrayImage, RgbImage, ImageReader, Limits,
+    ColorType, GrayImage, ImageReader, Limits, RgbImage,
     codecs::bmp::BmpEncoder,
     imageops::{self, FilterType},
 };
@@ -47,9 +47,10 @@ const MAX_LONG_SIDE: u32 = 1440;
 const NETWORK_STRIDE: u32 = 8;
 /// 最终输出图像默认长边上限（低压缩密度或低对比度图像回退值）
 const OUTPUT_MAX_LONG_SIDE: u32 = 896;
-/// 单张输入图片最大允许压缩体积（32 MB）
+
+/// 单张输入图片最大允许压缩体积（32 MB，防止超大载荷耗尽内存）
 const MAX_INPUT_IMAGE_BYTES: usize = 32 * 1024 * 1024;
-/// 解码阶段允许的最大单边像素上限（防解压炸弹）
+/// 解码阶段允许的最大单边像素上限（防止恶意高分辨率图片引发解压炸弹 OOM）
 const MAX_DECODE_DIMENSION: u32 = 8192;
 /// 解码阶段允许的最大像素缓冲区分配上限（256 MB）
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
@@ -59,41 +60,18 @@ static ORT_ENV: OnceLock<Environment> = OnceLock::new();
 /// 全局单例缓存：UVDoc ONNX Runtime Session（通过 Mutex 保证并发推理线程安全）
 static DOC_SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
 
+/// 查询 DOC 推理引擎是否已完成全局单例初始化。
+///
+/// 供上层 [`crate::warmup`] 做稳态无锁快路径检查，避免重复创建预热线程。
+pub(crate) fn is_warmed_up() -> bool {
+    DOC_SESSION.get().is_some()
+}
+
 /// 预热文档矫正推理引擎。
 ///
 /// 触发全局 [`ORT_ENV`] 与 [`DOC_SESSION`] 单例初始化，提前完成动态库加载、图优化与硬件 EP 绑定。
 pub fn warmup() -> Result<()> {
     get_or_init_session().map(|_| ())
-}
-
-/// 查询 DOC 推理引擎是否已完成初始化预热
-pub(crate) fn is_warmed_up() -> bool {
-    DOC_SESSION.get().is_some()
-}
-
-/// 带内存与分辨率上限的安全图像解码（防止恶搞高分辨率大图引发 OOM）
-fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
-    anyhow::ensure!(
-        img_bytes.len() <= MAX_INPUT_IMAGE_BYTES,
-        "输入图像体积过大（{} bytes，上限 {} bytes）",
-        img_bytes.len(),
-        MAX_INPUT_IMAGE_BYTES
-    );
-
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
-    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
-
-    let mut reader = ImageReader::new(Cursor::new(img_bytes))
-        .with_guessed_format()
-        .context("识别输入图片格式失败")?;
-    reader.limits(limits);
-
-    Ok(reader
-        .decode()
-        .context("从内存解码输入图片失败（可能超出分辨率或内存安全上限）")?
-        .to_rgb8())
 }
 
 /// 全局初始化并获取唯一的 ONNX Runtime `Environment` 引用。
@@ -256,12 +234,12 @@ fn attach_platform_providers(
 /// Linux 专属：动态库（`load-dynamic`）路径解析与硬件自动探测模块。
 ///
 /// # 作用
-/// 在 Linux 上实现 ONNX Runtime（`ort` crate）动态库的按需单次初始化、多级路径回退查找，
-/// 以及无外部依赖的 GPU 硬件探测。
+/// 在 Linux 上实现 ONNX Runtime（`ort` crate）动态库的受信任路径解析、规范化校验，
+/// 以及无外部依赖的 GPU 硬件探测（禁止裸文件名回退到当前工作目录，杜绝库劫持风险）。
 #[cfg(target_os = "linux")]
 mod linux_loader {
-    use std::path::{Path, PathBuf};
     use anyhow::{Context, Result, bail};
+    use std::path::{Path, PathBuf};
 
     /// 校验候选动态库路径是否为真实存在的普通文件，并返回规范化后的绝对路径。
     fn validate_dylib_candidate(path: &Path) -> Option<PathBuf> {
@@ -274,13 +252,13 @@ mod linux_loader {
         }
     }
 
-    /// 解析 `libonnxruntime.so` 的受信任绝对路径：
-    /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`（必须是已存在的普通文件）
+    /// 解析 `libonnxruntime.so` 受信任绝对路径的优先级策略：
+    /// 1. 显式设置的环境变量 `ORT_DYLIB_PATH`（若已设置但路径无效则直接报错，防止静默加载意外版本）
     /// 2. 可执行文件同级目录下的 `./libonnxruntime.so`（适用于生产打包分发）
-    /// 3. 开发环境 `environment/linux-x64-{cuda|rocm|cpu}/libonnxruntime.so`
-    /// 4. 受信任的 Linux 系统库目录（`/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`）
+    /// 3. 开发环境 `environment/linux-x64-{cuda|rocm|cpu}/libonnxruntime.so`（根据本机显卡自动选择）
+    /// 4. 受信任的 Linux 系统标准库目录（`/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`）
     pub(crate) fn resolve_ort_dylib_path() -> Result<PathBuf> {
-        // 1. 环境变量优先（若显式指定但路径无效则直接报错，避免静默回退到意外版本）
+        // 1. 环境变量优先
         if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
             let p = PathBuf::from(&env_path);
             return validate_dylib_candidate(&p).with_context(|| {
@@ -304,6 +282,7 @@ mod linux_loader {
             .join("environment")
             .join(subdir)
             .join("libonnxruntime.so");
+
         if let Some(valid) = validate_dylib_candidate(&dev_candidate) {
             return Ok(valid);
         }
@@ -463,7 +442,7 @@ fn build_cpu_session(env: &Environment, intra_threads: usize) -> Result<Session>
 /// 被 [`warmup`] 和 [`doc_main`] 调用，确保整个进程内模型只加载一次，多次调用直接复用已初始化好的实例。
 ///
 /// # 函数特性
-/// 1. **`Mutex<Session>` 的并发特性**：`Session` 在 [`doc_main`] 里需要 `&mut session` 才能调用 `run`，
+/// 1. **`Mutex<Session>` 的并发特性**：`Session` 在 [`doc_main`] 里需要 `&mut Session` 才能调用 `run`，
 ///    所以外层包了一层 `Mutex` 来保证线程安全；代价是同一时刻只能有一个线程拿着锁做推理，其他线程需要排队等待锁释放。
 /// 2. **初始化失败不会卡死 `OnceLock`**：因为 `env` 和 `session` 的构建与 `.map_err(...)?` 都发生在 `get_or_init` 之前，
 ///    如果中途出错会直接返回 `Err`，不会把半成品或错误状态写入 [`DOC_SESSION`]。
@@ -496,6 +475,31 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>> {
     Ok(DOC_SESSION.get_or_init(|| Mutex::new(session)))
 }
 
+/// 带字节体积与像素分辨率上限的安全图像解码（防止解压炸弹 OOM）。
+fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
+    anyhow::ensure!(
+        img_bytes.len() <= MAX_INPUT_IMAGE_BYTES,
+        "输入图像体积过大（{} bytes，上限 {} bytes）",
+        img_bytes.len(),
+        MAX_INPUT_IMAGE_BYTES
+    );
+
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+
+    let mut reader = ImageReader::new(Cursor::new(img_bytes))
+        .with_guessed_format()
+        .context("识别输入图片格式失败")?;
+    reader.limits(limits);
+
+    Ok(reader
+        .decode()
+        .context("从内存解码输入图片失败（可能超出分辨率或内存安全上限）")?
+        .to_rgb8())
+}
+
 /// 文档图像矫正、曝光增强、温和锐化与单通道 8 位灰度无压缩 BMP 编码主入口。
 ///
 /// # 描述
@@ -509,7 +513,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 3. Session（ONNX Runtime 会话实例）：里面装着已加载并优化好的 uvdoc.onnx 模型与执行提供者配置，执行推理时需要可变借用（&mut Session）
     let session_mutex = get_or_init_session()?;
 
-    // 通过 .lock() 获取可变 Session 守卫
+    // 通过 .lock() 获取可变 Session 锁守卫（MutexGuard）
     // 1. 它是一个 RAII guard，只要这个 guard 还在当前作用域内，当前线程就独占着这把锁
     // 2. 通过 Deref / DerefMut 像 &mut Session 一样用。MutexGuard<'_, Session> 实现了 DerefMut<Target = Session>，
     //    所以可以直接把它当成 &mut Session 传给 session.run(...)（或者通过 &mut *guard 显式拿到 &mut Session）
@@ -518,13 +522,13 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
 
     // 从加载好的 ONNX 模型 Session 里，取出“第 1 个输入节点”的名字，并复制成独立的 String 保存到 input_name 中，
     // 方便后面调用 session.run(...) 时把输入张量传给正确的输入端口：
-    // 1. session.inputs()：获取当前 ONNX Session 的输入元数据列表（模型导出时定义了几个输入节点，这里就列出它们的描述信息，而不是已经算出来的像素数据）
+    // 1. guard.inputs()：获取当前 ONNX Session 的输入元数据列表（模型导出时定义了几个输入节点，这里就列出它们的描述信息，而不是已经算出来的像素数据）
     // 2. [0]：取列表里的第 0 个（也就是第一个）输入节点。uvdoc.onnx 这种单输入图像矫正模型通常只有一个输入端口，所以直接拿索引 0
     // 3. .name()：读取这个输入节点在 ONNX 计算图里的名称（比如 "input" 或 "image" 之类的字符串切片，通常借用了 session 内部的生命周期）
-    // 4. .to_string()：把借来的字符串切片转换成拥有独立所有权的 String 存进 input_name。这样后面 run_inference 传 &str 或 String 时，不会和 session 的可变借用（&mut session）纠缠在一起
+    // 4. .to_string()：把借来的字符串切片转换成拥有独立所有权的 String 存进 input_name。这样后面 run_inference_to_gray 传 &str 时，不会和 guard 的可变借用纠缠在一起
     let input_name = guard.inputs()[0].name().to_string();
 
-    // 解码原图并计算尺寸
+    // 安全解码原图并计算尺寸（带解压炸弹限制）
     let orig_img = decode_image_safely(img_bytes)?;
     // 通过 RgbImage::dimensions(&self) 获取原图宽高
     let (orig_w, orig_h) = orig_img.dimensions();
@@ -539,21 +543,25 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     // 调用 compute_quality_aware_output_size 根据输入字节流与图像质量动态决定输出尺寸
     let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
 
-    // 执行推理并直接输出单通道灰度图（省去 3 通道 RgbImage 分配与全图遍历）
+    // 执行推理并直接输出单通道灰度图（零拷贝消费输出张量切片，失败时记录原因并降级至 712x488）
     let mut gray_img = match run_inference_to_gray(&mut guard, &input_name, &orig_img, opt_w, opt_h) {
         Ok(img) => img,
         Err(primary_err) => {
             eprintln!(
                 "警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理"
             );
+            // 失败后判断是否为竖图
             let is_portrait = orig_h > orig_w;
+            // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则直接转移 orig_img 所有权为 working
             let working = if is_portrait {
                 imageops::rotate90(&orig_img)
             } else {
                 orig_img
             };
+            // 固定以 712 x 488 调用 run_inference_to_gray 并一步转为单通道灰度图
             let mut rectified_gray =
                 run_inference_to_gray(&mut guard, &input_name, &working, 712, 488)?;
+            // 若之前旋转过则用 imageops::rotate270 还原方向
             if is_portrait {
                 rectified_gray = imageops::rotate270(&rectified_gray);
             }
@@ -734,7 +742,7 @@ fn compute_target_output_size(orig_w: u32, orig_h: u32, max_long: u32) -> (u32, 
     )
 }
 
-/// 计算模型最优推理输入尺寸（对齐网络步长）。
+/// 计算模型最优推理推理输入尺寸（对齐网络步长）。
 ///
 /// # 描述
 /// 根据原图宽高 `(orig_w, orig_h)`，按比例把长边限制在 `[MIN_LONG_SIDE, MAX_LONG_SIDE]` 之间，
@@ -776,6 +784,10 @@ fn compute_optimal_size(orig_w: u32, orig_h: u32) -> (usize, usize) {
 /// - 高压缩密度（`>= 120 KB/MP`）且高边缘梯度（`>= 14.0`）的清晰文档图：输出长边上限设为 `768`（兼顾速度与识别率）。
 /// - 中等清晰度（`>= 60 KB/MP` 且梯度 `>= 8.0`）：输出长边上限设为 `832`。
 /// - 低清/模糊/高压缩图像：保留最高上限 [`OUTPUT_MAX_LONG_SIDE`]（`896`）。
+///
+/// # 特性
+/// - **抗周期混叠采样**：采用质数步长 `5` 配合随行号变化的水平错位偏移 `((y * 3) % 5)`，
+///   防止规则方格本、横线纸或等距行排版与固定偶数采样步长产生相位共振导致梯度误判为 0。
 fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) -> (u32, u32) {
     let (orig_w, orig_h) = orig_img.dimensions();
 
@@ -783,7 +795,7 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
     let megapixels = (orig_w as f64 * orig_h as f64).max(1.0) / 1_000_000.0;
     let bytes_per_mp = raw_bytes_len as f64 / megapixels;
 
-    // 2. 快速采样评估图像局部对比度/锐度（每 4 个像素抽样一次，耗时 < 0.2ms）
+    // 2. 快速采样评估图像局部对比度/锐度（质数步长 + 行错位抗混叠，耗时 < 0.2ms）
     let raw = orig_img.as_raw();
     let w = orig_w as usize;
     let h = orig_h as usize;
@@ -793,10 +805,10 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
     if w > 10 && h > 10 {
         for y in (2..h - 2).step_by(5) {
             let row = y * w * 3;
-            // 随行号引入错位偏移，打破规则网格/横线本的周期混叠
             let x_start = 2 + ((y * 3) % 5);
             for x in (x_start..w - 2).step_by(5) {
                 let idx = row + x * 3;
+                // 近似亮度差（只看绿色通道即可代表主要亮度梯度）
                 let c = raw[idx + 1] as i32;
                 let right = raw[idx + 3 + 1] as i32;
                 let down = raw[idx + w * 3 + 1] as i32;
@@ -823,7 +835,11 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
     compute_target_output_size(orig_w, orig_h, adaptive_max_long)
 }
 
-/// 执行单次 ONNX Runtime 模型推理并直接转换输出张量为单通道灰度图（消除中间 `Vec<f32>` 拷贝）。
+/// 执行单次 ONNX Runtime 模型推理并直接转换输出张量为单通道灰度图（[`GrayImage`]）。
+///
+/// # 特性
+/// 直接消费 `try_extract_tensor::<f32>()` 返回的 `&[f32]` 张量切片进入 [`postprocess_to_gray`]，
+/// 省去整张输出特征图的 `Vec<f32>` 堆分配与全量拷贝。
 fn run_inference_to_gray(
     session: &mut Session,
     input_name: &str,
@@ -901,10 +917,9 @@ mod tests {
 
     #[test]
     fn test_quality_aware_output_size_tiers() {
-        // 构造 1000x1000 = 1.0 MP 测试图
+        // 构造 1000x1000 = 1.0 MP 测试图（4x4 网格亦可被抗混叠质数错位采样命中）
         let mut sharp_img = RgbImage::new(1000, 1000);
         for (x, y, pixel) in sharp_img.enumerate_pixels_mut() {
-            // 高对比棋盘格产生高边缘梯度 (>= 14.0)
             let v = if ((x / 4) + (y / 4)) % 2 == 0 { 240 } else { 10 };
             *pixel = Rgb([v, v, v]);
         }

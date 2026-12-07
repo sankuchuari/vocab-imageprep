@@ -4,12 +4,12 @@
 //! 协作式取消（[`CancelToken`]）以及基于观察者模式的细粒度进度回调（[`TaskObserver`]）。
 
 use crate::{DOC, OCR};
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use std::sync::{
+    Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, SyncSender},
-    Arc, OnceLock,
 };
 use std::thread;
 
@@ -144,7 +144,8 @@ impl InferenceQueue {
 
     /// 非阻塞提交推理任务至队列
     ///
-    /// 立即派发 [`ProcessStage::Queued`]（进度 `5%`）回调并返回任务句柄，不会阻塞调用方线程（如 UI 线程）。
+    /// 不会阻塞调用方线程（如 UI 线程）。若队列已满则立即返回背压错误，
+    /// 且不会提前触发任何 `on_progress` 回调，保证“凡是收到进度回调的任务必有 `on_finished` 闭环”。
     ///
     /// # 参数
     /// * `input` - 图像路径或字节数据
@@ -176,7 +177,7 @@ impl InferenceQueue {
 
     /// 在后台工作线程中按顺序执行单个推理任务的完整流水线
     ///
-    /// 执行流程：取消检查 -> 引擎预热 -> 文档曲面矫正 -> 二次取消检查 -> OCR 文字识别。
+    /// 执行流程：取消检查 -> 入队进度派发 -> 引擎预热 -> 文档曲面矫正 -> 二次取消检查 -> OCR 文字识别。
     fn execute_job(job: &mut QueuedJob) {
         let id = job.id;
 
@@ -187,10 +188,10 @@ impl InferenceQueue {
             return;
         }
 
-        // 任务已成功入队并开始调度（进度 5%）
+        // 任务已成功入队并进入调度（进度 5%）
         job.observer.on_progress(id, ProcessStage::Queued, 0.05);
 
-        // 阶段 1：预热推理引擎（进度 15%）
+        // 阶段 1：预热推理引擎（进度 15%，稳态下命中无锁快路径零线程开销）
         job.observer.on_progress(id, ProcessStage::WarmingUp, 0.15);
         if let Err(e) = crate::warmup() {
             job.observer.on_finished(id, Err(e));
@@ -243,9 +244,9 @@ impl InferenceQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parking_lot::Mutex;
     use std::sync::mpsc;
     use std::time::Duration;
-    use parking_lot::Mutex;
 
     struct TestObserver {
         stages: Arc<Mutex<Vec<ProcessStage>>>,
@@ -279,7 +280,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
 
         let observer = TestObserver {
-            stages: stages.clone(),
+            stages,
             finished_tx: tx,
         };
 
