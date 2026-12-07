@@ -511,10 +511,8 @@ fn postprocess_to_gray(
     }
 
     // 自动判断数值范围并决定缩放倍率 scale
-    // 先遍历 data 找出最大值 max_val（初始种子为 0.0）
-    let max_val = data.iter().copied().fold(0.0f32, f32::max);
-    // 如果模型输出在 [0.0, 1.0] 或类似归一化区间（max_val <= 2.0），说明需要乘以 255.0 映射回 0..=255 范围；如果模型输出本身就已经是 0..=255 量级（max_val > 2.0），则 scale 取 1.0 不再放大
-    let scale = if max_val <= 2.0 { 255.0 } else { 1.0 };
+    // 模型权重已内置固定，直接使用固定缩放倍率 255.0，省去全图 max_val 遍历并防止极暗图过曝
+    let scale = 255.0_f32;
 
     // 从 CHW 平面直接计算 BT.601 亮度并查表写入 gray_buf
     // 用权重 77 * R + 150 * G + 29 * B 再右移 8 位（近似 0.299R + 0.587G + 0.114B）快速算亮度索引 luma，立刻用 lut[luma] 填入 gray_buf
