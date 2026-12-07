@@ -11,6 +11,7 @@ use ort::{
     value::Tensor,
     ep::ExecutionProviderDispatch,
 };
+use parking_lot::Mutex;
 use std::{
     fs,
     path::Path,
