@@ -210,88 +210,88 @@ pub struct OcrResponse {
     pub blocks: Vec<TextBlock>,
 }
 
-/// OCR 文本检测与识别主入口。
-///
-/// # 作用
-/// 接收上游 `DOC` 模块输出的预处理图像字节流（如单通道 BMP），执行 DBNet 文本检测与 CRNN 文本识别，
-/// 最终返回包含耗时、全文及文本框坐标的 JSON 字符串。
-///
-/// # 特性
-/// 1. **关闭冗余管线**：由于上游 UVDoc 已完成曲面矫正与方向对齐，此处显式关闭 `auto_unwarp`、`orientation_detection`
-///    等内置前置模型，大幅降低推理耗时。
-/// 2. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(ocr)` 解锁，后续结果拼接与 JSON 序列化不阻塞其他线程的推理请求。
-pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
-    let start = std::time::Instant::now();
-
-    // 1. 获取全局缓存的 RustO 实例并加锁获取可变守卫
-    let ocr_mutex = get_or_init_ocr()?;
-    let mut ocr = ocr_mutex.lock();
-
-    // 2. 定制推理参数：关闭上游已处理的步骤，并过滤低置信度杂点框以减少无效 rec 识别次数
-    let options = OcrRunOptions {
-        // 彻底关闭上游已完成的冗余模型步骤（曲面矫正、版面分析、方向检测、行分类）
-        auto_unwarp: Some(false),
-        layout_reading: Some(false),
-        orientation_detection: Some(false),
-        line_classification: Some(false),
-
-        // 检测前直接限制进入 DBNet 的最大边长，控制检测网络计算量
-        pre_detection: Some(PreDetectionOptions {
-            target_max_side: Some(960),
-            ..Default::default()
-        }),
-
-        // 检测后启用 fast 评分模式 + 过滤杂点小框，直接减少后续识别网络（rec）调用次数
-        post_detection: Some(PostDetectionOptions {
-            box_threshold: Some(0.6),
-            score_mode: Some("fast".to_string()),
-            min_side_len: Some(6.0),
-            ..Default::default()
-        }),
-
-        ..Default::default()
-    };
-
-    // 直接将内存字节流所有权移交 ImageSource::Bytes 执行检测与识别
-    let result = ocr.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
-
-    // 显式提前释放锁，后续纯 CPU 字符串与 JSON 组装不阻塞其他线程推理
-    drop(ocr);
-
-    // 3. 解析识别结果并组装结构化文本块
-    let (full_text, blocks) = match result {
-        DetectTextResult::Structured(items) => {
-            // 预分配容量，避免动态扩容带来的内存重分配
-            let mut blocks = Vec::with_capacity(items.len());
-            for item in items {
-                blocks.push(TextBlock {
-                    text: item.text, // 直接转移 String 所有权，零拷贝
-                    confidence: item.score,
-                    box_points: item.box_points,
-                });
-            }
-
-            // 借用 blocks 内部的 &str 一次性拼接出 full_text，避免重复分配中间字符串
-            let full_text = blocks
-                .iter()
-                .map(|b| b.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            (full_text, blocks)
-        }
-        DetectTextResult::Spatial(spatial_text) => (spatial_text, Vec::new()),
-    };
-
-    // 4. 封装响应结构并序列化为 JSON 字符串
-    let response = OcrResponse {
-        elapsed_ms: start.elapsed().as_millis(),
-        full_text,
-        blocks,
-    };
-
-    serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
-}
+// /// OCR 文本检测与识别主入口。
+// ///
+// /// # 作用
+// /// 接收上游 `DOC` 模块输出的预处理图像字节流（如单通道 BMP），执行 DBNet 文本检测与 CRNN 文本识别，
+// /// 最终返回包含耗时、全文及文本框坐标的 JSON 字符串。
+// ///
+// /// # 特性
+// /// 1. **关闭冗余管线**：由于上游 UVDoc 已完成曲面矫正与方向对齐，此处显式关闭 `auto_unwarp`、`orientation_detection`
+// ///    等内置前置模型，大幅降低推理耗时。
+// /// 2. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(ocr)` 解锁，后续结果拼接与 JSON 序列化不阻塞其他线程的推理请求。
+// pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
+//     let start = std::time::Instant::now();
+//
+//     // 1. 获取全局缓存的 RustO 实例并加锁获取可变守卫
+//     let ocr_mutex = get_or_init_ocr()?;
+//     let mut ocr = ocr_mutex.lock();
+//
+//     // 2. 定制推理参数：关闭上游已处理的步骤，并过滤低置信度杂点框以减少无效 rec 识别次数
+//     let options = OcrRunOptions {
+//         // 彻底关闭上游已完成的冗余模型步骤（曲面矫正、版面分析、方向检测、行分类）
+//         auto_unwarp: Some(false),
+//         layout_reading: Some(false),
+//         orientation_detection: Some(false),
+//         line_classification: Some(false),
+//
+//         // 检测前直接限制进入 DBNet 的最大边长，控制检测网络计算量
+//         pre_detection: Some(PreDetectionOptions {
+//             target_max_side: Some(960),
+//             ..Default::default()
+//         }),
+//
+//         // 检测后启用 fast 评分模式 + 过滤杂点小框，直接减少后续识别网络（rec）调用次数
+//         post_detection: Some(PostDetectionOptions {
+//             box_threshold: Some(0.6),
+//             score_mode: Some("fast".to_string()),
+//             min_side_len: Some(6.0),
+//             ..Default::default()
+//         }),
+//
+//         ..Default::default()
+//     };
+//
+//     // 直接将内存字节流所有权移交 ImageSource::Bytes 执行检测与识别
+//     let result = ocr.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
+//
+//     // 显式提前释放锁，后续纯 CPU 字符串与 JSON 组装不阻塞其他线程推理
+//     drop(ocr);
+//
+//     // 3. 解析识别结果并组装结构化文本块
+//     let (full_text, blocks) = match result {
+//         DetectTextResult::Structured(items) => {
+//             // 预分配容量，避免动态扩容带来的内存重分配
+//             let mut blocks = Vec::with_capacity(items.len());
+//             for item in items {
+//                 blocks.push(TextBlock {
+//                     text: item.text, // 直接转移 String 所有权，零拷贝
+//                     confidence: item.score,
+//                     box_points: item.box_points,
+//                 });
+//             }
+//
+//             // 借用 blocks 内部的 &str 一次性拼接出 full_text，避免重复分配中间字符串
+//             let full_text = blocks
+//                 .iter()
+//                 .map(|b| b.text.as_str())
+//                 .collect::<Vec<_>>()
+//                 .join("\n");
+//
+//             (full_text, blocks)
+//         }
+//         DetectTextResult::Spatial(spatial_text) => (spatial_text, Vec::new()),
+//     };
+//
+//     // 4. 封装响应结构并序列化为 JSON 字符串
+//     let response = OcrResponse {
+//         elapsed_ms: start.elapsed().as_millis(),
+//         full_text,
+//         blocks,
+//     };
+//
+//     serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
+// }
 
 /// 内置 OCR 模型文件按需释放与版本隔离缓存。
 ///
