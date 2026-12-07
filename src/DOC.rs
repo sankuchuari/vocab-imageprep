@@ -521,7 +521,7 @@ fn fast_enhance_and_compress(img: &RgbImage, max_bytes: usize) -> Result<Vec<u8>
         }
     }
     //用 GrayImage::from_raw 把 sharp_buf 包装成单通道灰度图（L8）
-    let mut gray = GrayImage::from_raw(w, h, sharp_buf)
+    let gray = GrayImage::from_raw(w, h, sharp_buf)
         .ok_or_else(|| anyhow!("构建灰度图像缓冲区失败"))?;
 
     // 自适应 JPEG 压缩至 300KB 以内
