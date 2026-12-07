@@ -9,13 +9,124 @@ pub mod DOC;
 pub mod OCR;
 mod queue;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 pub use DOC::{doc_main, doc_main_from_path};
 pub use OCR::{OcrResponse, TextBlock, ocr_main_structured, set_model_cache_dir};
 pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskObserver};
+use std::process::Command;
+
+/// 检查 `environment` 目录下跨平台 ONNX Runtime 原生动态库是否完整，
+/// 若检测到任意核心产物缺失，则自动调用对应平台的部署脚本完成下载与提取。
+///
+/// * 在 Windows 平台下，通过 `powershell.exe` 执行 `setup_ort_environment.ps1`。
+/// * 在类 Unix 平台（Linux / macOS）下，通过 `bash` 执行 `setup_ort_environment.sh`。
+///
+/// # 参数
+///
+/// * `project_root` - 包含 `environment/` 目录及部署脚本的项目根目录路径。
+///   若传入 `None`，默认使用编译期环境变量 `CARGO_MANIFEST_DIR`。
+///
+/// # 错误
+///
+/// 在以下情况中将返回 [`std::io::Error`]：
+/// * 在 `project_root` 目录下未找到对应平台的部署脚本。
+/// * 子进程无法启动，或部署脚本以非零退出码终止。
+/// * 脚本执行完成后，目标动态库文件仍缺失。
+///
+/// # 示例
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// // 使用默认的 CARGO_MANIFEST_DIR 作为项目根目录
+/// ensure_ort_environment(None).expect("初始化 ONNX Runtime 环境失败");
+///
+/// // 或显式指定工作区根目录
+/// ensure_ort_environment(Some(Path::new("/path/to/vocab-imageprep"))).unwrap();
+/// ```
+pub fn ensure_ort_environment(project_root: Option<&Path>) -> std::io::Result<()> {
+    let root = project_root
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+
+    let required_artifacts = [
+        "environment/linux-x64-cpu/libonnxruntime.so",
+        "environment/linux-x64-cuda/libonnxruntime.so",
+        "environment/linux-x64-rocm/libonnxruntime.so",
+        "environment/android-aar/jni/arm64-v8a/libonnxruntime.so",
+    ];
+
+    let is_complete = required_artifacts
+        .iter()
+        .all(|rel_path| root.join(rel_path).is_file());
+
+    if is_complete {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    let status = {
+        let script = root.join("setup_ort_environment.ps1");
+        if !script.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("未找到环境部署脚本: {}", script.display()),
+            ));
+        }
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script.to_string_lossy(),
+                "-ProjectRoot",
+                &root.to_string_lossy(),
+            ])
+            .status()?
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let status = {
+        let script = root.join("setup_ort_environment.sh");
+        if !script.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("未找到环境部署脚本: {}", script.display()),
+            ));
+        }
+        Command::new("bash")
+            .args([
+                script.to_string_lossy().as_ref(),
+                "--project-root",
+                root.to_string_lossy().as_ref(),
+            ])
+            .status()?
+    };
+
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "ONNX Runtime 部署脚本异常退出，状态码: {status}"
+        )));
+    }
+
+    // 部署完成后二次核对核心动态库产物
+    for rel_path in &required_artifacts {
+        let full_path = root.join(rel_path);
+        if !full_path.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("部署脚本执行完毕，但仍缺少预期产物: {}", full_path.display()),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 
 /// 双引擎并发预热入口。
 ///
