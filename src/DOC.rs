@@ -798,8 +798,8 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
     compute_target_output_size(orig_w, orig_h, adaptive_max_long)
 }
 
-/// 执行单次 ONNX Runtime 模型推理并提取输出张量数据与空间尺寸 `(data, width, height)`。
-fn run_inference(
+/// 执行单次 ONNX Runtime 模型推理并直接转换输出张量为单通道灰度图（消除中间 `Vec<f32>` 拷贝）。
+fn run_inference_to_gray(
     session: &mut Session,
     input_name: &str,
     img: &RgbImage,
