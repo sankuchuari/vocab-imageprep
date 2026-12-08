@@ -273,8 +273,8 @@ fn replace_file_atomically(
 }
 #[cfg(windows)]
 fn replace_file_atomically(
-    source: &std::path::Path,
-    destination: &std::path::Path,
+    source: &Path,
+    destination: &Path,
 ) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::thread;
