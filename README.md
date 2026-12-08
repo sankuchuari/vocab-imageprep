@@ -15,6 +15,7 @@
 ![Memory](https://img.shields.io/badge/Memory-In--Process%20Zero--Copy-brightgreen?style=for-the-square)
 ![Thread](https://img.shields.io/badge/Safety-Send%20%2B%20Sync%20Safe-8A2BE2?style=for-the-square)
 ![License](https://img.shields.io/badge/License-BSD--3--Clause-yellow?style=for-the-square)
+[![Cross-platform CI](https://github.com/sankuchuari/vocab-imageprep/actions/workflows/cross-platform.yml/badge.svg)](https://github.com/sankuchuari/vocab-imageprep/actions/workflows/cross-platform.yml)
 
 **全链路数据流**
 
@@ -31,6 +32,7 @@
 
 - [系统架构与全链路数据流](#-系统架构与全链路数据流)
 - [核心特性](#-核心特性)
+- [跨平台持续集成与回归测试](#-跨平台持续集成与回归测试)
 - [快速上手](#-快速上手)
 - [跨平台动态库环境部署说明](#-跨平台动态库环境部署说明onnx-runtime)
 - [跨平台动态库放置与加载说明](#-跨平台动态库放置与加载说明)
@@ -39,6 +41,7 @@
 - [许可证](#-许可证)
 
 ---
+
 ## 🏗️ 系统架构与全链路数据流
 
 ```mermaid
@@ -77,25 +80,61 @@ flowchart LR
 ```
 
 ---
+
 ## 🎯 核心特性
 
-|                                             徽章                                              | 特性                         | 说明                                                                                                                                                                                  |
+|                                              徽章                                             | 特性                         | 说明                                                                                                                                                                                  |
 | :-------------------------------------------------------------------------------------------: | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|  ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-square)   | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
-|  ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-square)   | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
+|   ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-square)  | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
+|   ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-square)  | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
 | ![Concurrency](https://img.shields.io/badge/Concurrency-有界队列-e05d44?style=for-the-square) | **高并发与安全防护**         | 全局单例懒加载 + 细粒度互斥锁控制；内置图像解压炸弹（Decompression Bomb）分辨率与内存上限保护；提供有界后台异步推理队列（`InferenceQueue`）与协作式取消（`CancelToken`）。            |
 |       ![Export](https://img.shields.io/badge/Export-双模式-6f42c1?style=for-the-square)       | **双模式结果导出**           | 支持零反序列化开销的结构化 `OcrResponse` 输出，也提供序列化 JSON 字符串入口，适配纯 Rust 调用方与 FFI / 跨语言接口。                                                                  |
+
+## 🧪 跨平台持续集成与回归测试
+
+项目通过 GitHub Actions 在 Windows 与 macOS 环境执行自动化检查。每次向 `main` / `master` 分支推送代码或提交 Pull Request 时，工作流会运行：
+
+- `cargo fmt --check`：检查 Rust 代码格式。
+- `cargo test --all-targets`：运行所有目标的测试。
+- `cargo test --doc`：运行文档中的 Rust 示例。
+- 并发缓存回归测试：分别重复运行进程内并发写入与跨进程并发写入测试，以提高对偶发文件替换问题的检出能力。
+
+### 本地运行检查
+
+提交代码前，建议在项目根目录执行：
+
+```bash
+cargo fmt
+cargo fmt --check
+cargo test --all-targets
+cargo test --doc
+```
+
+也可以单独重复执行模型缓存并发回归测试：
+
+```bash
+for i in {1..10}; do
+    cargo test test_model_cache_concurrent_atomic_write
+    cargo test test_model_cache_cross_process_concurrent_write
+done
+```
+
+Windows PowerShell 用户可使用仓库根目录中的 `concurrent_regression_test.ps1`；macOS / Linux 用户可使用 `concurrent_regression_test.sh`。
+
+CI 状态以页面顶部的 **Cross-platform CI** 徽章及 [GitHub Actions 工作流记录](https://github.com/sankuchuari/vocab-imageprep/actions/workflows/cross-platform.yml) 为准。
+
+---
 
 ## ⚡ 实际推理性能基准
 
 > **测试样本**：高分辨率双栏英语课本实拍图（含 36 个高频词条与多行中文释义），Release 模式（`--release`）端到端全链路实测（包含图像解码、UVDoc 文档曲面矫正、灰度锐化、PP-OCRv6 检测与识别）。
 
-| 测试平台                                           |        推理后端        | 首次冷启动（含模型加载） | 稳态热推理（`warmup` 后） |  单页词条检出率   |
-|:---------------------------------------------------|:----------------------:|:------------------------:|:-------------------------:|:-----------------:|
-| **macOS** (`aarch64-apple-darwin` · Apple Silicon) |     CoreML / RTen      |        `~5.13 s`         | **`~1.80 s`**（OCR 阶段） | `36 / 36`（100%） |
-| **Windows** (`x86_64-pc-windows-msvc`)             | DirectML / CUDA / RTen |        `~5.28 s`         | **`~2.28 s`**（OCR 阶段） | `36 / 36`（100%） |
+| 测试平台                                           |        推理后端        | 首次冷启动（含模型加载） | 稳态热推理（`warmup` 后） |   单页词条检出率  |
+| :------------------------------------------------- | :--------------------: | :----------------------: | :-----------------------: | :---------------: |
+| **macOS** (`aarch64-apple-darwin` · Apple Silicon) |      CoreML / RTen     |         `~5.13 s`        | **`~1.80 s`**（OCR 阶段） | `36 / 36`（100%） |
+| **Windows** (`x86_64-pc-windows-msvc`)             | DirectML / CUDA / RTen |         `~5.28 s`        | **`~2.28 s`**（OCR 阶段） | `36 / 36`（100%） |
 
-* **架构收益说明**：调用 `warmup()` 后，双引擎模型常驻内存单例，稳态请求自动命中无锁快路径，**彻底消除首次模型加载与动态库初始化开销**，后续单页端到端处理稳定在 **2 秒左右**。
+- **架构收益说明**：调用 `warmup()` 后，双引擎模型常驻内存单例，稳态请求自动命中无锁快路径，**彻底消除首次模型加载与动态库初始化开销**，后续单页端到端处理稳定在 **2 秒左右**。
 
 ---
 
@@ -243,7 +282,9 @@ chmod +x setup_ort_environment.sh
 ./setup_ort_environment.sh --force-redownload
 
 ```
+
 ### 目录结构与产物校验
+
 目录结构与产物校验脚本执行完成后，会在项目根目录下生成以下归档结构并通过体积阈值自检：
 
 ```text
@@ -274,11 +315,11 @@ environment/
 
 > **说明**：`OCR` 模块（RTen）为纯 Rust 编译，**无需外部动态库**；`DOC` 模块依赖 **ONNX Runtime**，各平台放置规则如下。
 
-|                                                         目标平台                                                          |            加速后端            | 动态库放置位置与环境变量说明                                                                                                                                                                                                                                                                                                                    |
+|                                                          目标平台                                                         |            加速后端            | 动态库放置位置与环境变量说明                                                                                                                                                                                                                                                                                                                    |
 | :-----------------------------------------------------------------------------------------------------------------------: | :----------------------------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 |              ![macOS](https://img.shields.io/badge/macOS%2F-iOS-000000?style=for-the-square) **macOS / iOS**              |       CoreML（自动挂载）       | 随 `ort` 构建配置静态链接或打包进 App `Frameworks/` 目录，无需额外放置 `.dylib`。                                                                                                                                                                                                                                                               |
-|            ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-square) **Windows (x64)**             |  DirectML / CUDA（自动挂载）   | 将 `onnxruntime.dll`（及 CUDA 依赖 DLL，若启用）放置在最终可执行文件（`.exe`）同级目录。                                                                                                                                                                                                                                                        |
-| ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=for-the-square\&logo=linux\&logoColor=black) **Linux (x64)** |   动态加载 (`load-dynamic`)    | 仅信任以下**规范化绝对路径**（按优先级查找，禁止从当前工作目录加载）：<br>1. 环境变量 `ORT_DYLIB_PATH` 指定的完整路径； <br>2. 可执行文件同级目录下的 `./libonnxruntime.so`； <br>3. 开发期项目根目录 `environment/linux-x64-{cuda\|rocm\|cpu}/libonnxruntime.so`； 4. 系统标准目录 `/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`。 |
+|             ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-square) **Windows (x64)**            |   DirectML / CUDA（自动挂载）  | 将 `onnxruntime.dll`（及 CUDA 依赖 DLL，若启用）放置在最终可执行文件（`.exe`）同级目录。                                                                                                                                                                                                                                                        |
+| ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=for-the-square\&logo=linux\&logoColor=black) **Linux (x64)** |    动态加载 (`load-dynamic`)   | 仅信任以下**规范化绝对路径**（按优先级查找，禁止从当前工作目录加载）：<br>1. 环境变量 `ORT_DYLIB_PATH` 指定的完整路径； <br>2. 可执行文件同级目录下的 `./libonnxruntime.so`； <br>3. 开发期项目根目录 `environment/linux-x64-{cuda\|rocm\|cpu}/libonnxruntime.so`； 4. 系统标准目录 `/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`。 |
 |  ![Android](https://img.shields.io/badge/Android-3DDC84?style=for-the-square\&logo=android\&logoColor=black) **Android**  | 动态加载 (`libonnxruntime.so`) | 将对应 ABI（`arm64-v8a` / `armeabi-v7a` / `x86_64`）的 `libonnxruntime.so` 放入 `jniLibs/<ABI>/` 目录随 APK/AAR 打包；或通过 `ORT_DYLIB_PATH` 指定完整路径。                                                                                                                                                                                    |
 
 ### ⚙️ 可选运行时环境变量
@@ -334,6 +375,7 @@ cargo doc --no-deps --document-private-items --open
 ---
 
 ## 📄 许可证
+
 本项目基于BSD-3-Clause开源，详见[LICENSE](LICENSE)。
 
 ```text
@@ -366,8 +408,6 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
-
-
 
 内嵌的 `ppocrv6_*` 权重遵循 PaddleOCR 的 Apache-2.0 协议；
 
