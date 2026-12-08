@@ -204,4 +204,25 @@ mod tests {
             Some(level) if level >= 29
         ));
     }
+
+
+    #[test]
+    fn test_android_api_level_rejects_failed_command() {
+        // 即使命令失败时 stdout 中有合法数字，也不能信任它。
+        assert_eq!(
+            parse_android_api_level_output(false, b"35"),
+            None
+        );
+
+        assert_eq!(
+            parse_android_api_level_output(true, b"35"),
+            Some(35)
+        );
+
+        assert_eq!(
+            parse_android_api_level_output(true, b"unknown"),
+            None
+        );
+    }
+
 }
