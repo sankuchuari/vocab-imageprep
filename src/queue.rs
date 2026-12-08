@@ -204,7 +204,7 @@ impl InferenceQueue {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             job.observer.on_progress(id, stage, progress);
         }))
-            .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
+        .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
     }
 
     /// 安全触发观察者完成/终止回调，隔离 `on_finished` 内部的潜在 Panic。
