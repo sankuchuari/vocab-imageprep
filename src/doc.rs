@@ -502,8 +502,17 @@ fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
 
     Ok(reader
         .decode()
-        .context("从内存解码输入图片失败（可能超出分辨率或内存安全上限）")?
-        .to_rgb8())
+        .context("从内存解码输入图片失败（可能超出分辨率或内存安全上限）")?;
+
+    let (w, h) = (decoded.width() as u64, decoded.height() as u64);
+    anyhow::ensure!(
+        w > 0 && h > 0 && w.saturating_mul(h) <= MAX_DECODE_TOTAL_PIXELS,
+        "解码后图像总像素数异常或超出安全上限: {}x{}",
+        w,
+        h
+    );
+
+    Ok(decoded.to_rgb8())
 }
 
 /// 文档图像矫正、曝光增强、温和锐化与单通道 8 位灰度无压缩 BMP 编码主入口。
