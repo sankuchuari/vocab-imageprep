@@ -491,95 +491,10 @@ fn set_private_cache_dir_permissions(path: &Path) -> Result<()> {
 /// 2. **防符号链接劫持与内容指纹校验**：拒绝指向符号链接的目录或文件；校验已存在文件的字节长度与 64 位 FNV-1a 内容哈希，
 ///    不一致时通过 PID 临时文件原子写入替换。
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
-    let (base_dir, is_custom_dir) = match CUSTOM_CACHE_DIR.get() {
-        Some(dir) => (dir.clone(), true),
-        None => (std::env::temp_dir(), false),
-    };
-
-    // 若使用共享系统临时目录，在 Unix 下拼接用户标识隔离多用户空间，防止同机其他用户抢占目录名
-    let dir_name = if !is_custom_dir {
-        #[cfg(unix)]
-        {
-            let user_tag = std::env::var("UID")
-                .or_else(|_| std::env::var("USER"))
-                .unwrap_or_else(|_| "default".to_string());
-            format!(
-                "vocab_imageprep_models_v{}_u{}",
-                env!("CARGO_PKG_VERSION"),
-                user_tag
-            )
-        }
-        #[cfg(not(unix))]
-        {
-            format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION"))
-        }
-    } else {
-        format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION"))
-    };
-
-    let cache_dir = base_dir.join(dir_name);
-    if !cache_dir.exists() {
-        fs::create_dir_all(&cache_dir).context("创建临时模型缓存目录失败")?;
+    match CUSTOM_CACHE_DIR.get() {
+        Some(dir) => extract_embedded_models_to(dir),
+        None => extract_embedded_models_to(&std::env::temp_dir()),
     }
-
-    // 校验目录本身不是符号链接，并在 Unix 上收紧权限为 0700
-    let dir_meta = fs::symlink_metadata(&cache_dir).context("读取模型缓存目录元数据失败")?;
-    anyhow::ensure!(
-        !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
-        "模型缓存路径异常（拒绝符号链接）: {}",
-        cache_dir.display()
-    );
-    #[cfg(unix)]
-    set_private_cache_dir_permissions(&cache_dir)?;
-
-    // 闭包 write_if_needed：拒绝符号链接 + 检查长度与 FNV-1a 内容哈希，不一致则通过 PID 临时文件原子写入
-    // 校验缓存文件长度与内容指纹，不一致时通过安全原子写入更新。
-    let write_if_needed = |name: &str, data: &[u8]| -> Result<PathBuf> {
-        let path = cache_dir.join(name);
-        let expected_hash = fnv1a_64(data);
-
-        let need_write = match fs::symlink_metadata(&path) {
-            Ok(meta) => {
-                anyhow::ensure!(
-                !meta.file_type().is_symlink(),
-                "模型缓存文件是符号链接: {}",
-                path.display()
-            );
-                anyhow::ensure!(
-                meta.is_file(),
-                "模型缓存文件不是普通文件: {}",
-                path.display()
-            );
-
-                if meta.len() != data.len() as u64 {
-                    true
-                } else {
-                    match fs::read(&path) {
-                        Ok(existing) => fnv1a_64(&existing) != expected_hash,
-                        Err(_) => true,
-                    }
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!("读取模型缓存文件元数据失败: {}", path.display())
-                });
-            }
-        };
-
-        if need_write {
-            write_model_atomically(&cache_dir, name, data)?;
-        }
-        Ok(path)
-    };
-
-    // 依次校验并释放检测模型、识别模型与字符字典
-    let det = write_if_needed("ppocrv6_small_det.rten", OCR_DET_BYTES)?;
-    let rec = write_if_needed("ppocrv6_small_rec.rten", OCR_REC_BYTES)?;
-    let dict = write_if_needed("ppocrv6_small_dict.txt", OCR_DICT_BYTES)?;
-
-    Ok((det, rec, dict))
 }
 
 #[cfg(test)]
