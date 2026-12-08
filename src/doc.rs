@@ -564,7 +564,7 @@ fn postprocess_to_gray(
         data.len()
     );
 
-    // 抽样校验输出张量数值有限性，防止异常推理输出 NaN/Inf 静默退化为全黑图像污染下游 OCR
+    // 全量校验输出张量三通道所有浮点数有限性，防止 G/B 通道或大图后半部 NaN/Inf 污染下游 OCR
     anyhow::ensure!(
         data[..plane_size * 3].iter().all(|v| v.is_finite()),
         "模型输出张量包含非法浮点值（NaN/Inf）"
