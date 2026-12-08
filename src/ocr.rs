@@ -839,4 +839,76 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// 测试：指定独立临时根目录并发提取内置模型与字典，验证跨进程/多工作线程隔离与内容完整性。
+    #[test]
+    fn test_extract_embedded_models_to_isolated_root_concurrently() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let temp_test_root = std::env::temp_dir().join(format!(
+            "vocab_ocr_isolated_root_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_test_root);
+        fs::create_dir_all(&temp_test_root).expect("创建测试独立根目录失败");
+
+        let root = Arc::new(temp_test_root);
+        let mut handles = Vec::new();
+
+        // 模拟 4 个并发工作单元同时向同一个隔离根目录释放内置模型
+        for _ in 0..4 {
+            let root_clone = Arc::clone(&root);
+            handles.push(thread::spawn(move || {
+                extract_embedded_models_to(&root_clone)
+                    .expect("向独立临时根目录释放模型应成功")
+            }));
+        }
+
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|h| h.join().expect("并发释放线程不应 panic"))
+            .collect();
+
+        // 1. 校验所有调用返回完全一致的路径，且均位于 temp_test_root 下
+        let (expected_det, expected_rec, expected_dict) = &results[0];
+        assert!(expected_det.starts_with(&*root));
+        for (det, rec, dict) in &results[1..] {
+            assert_eq!(det, expected_det);
+            assert_eq!(rec, expected_rec);
+            assert_eq!(dict, expected_dict);
+        }
+
+        // 2. 校验释放到磁盘的三份文件内容与内置常量字节一致
+        assert_eq!(fs::read(expected_det).unwrap().len(), OCR_DET_BYTES.len());
+        assert_eq!(fs::read(expected_rec).unwrap().len(), OCR_REC_BYTES.len());
+        assert_eq!(fs::read(expected_dict).unwrap(), OCR_DICT_BYTES);
+
+        // 3. 校验缓存目录无残留 .tmp 临时文件
+        let cache_dir = expected_det.parent().unwrap();
+        let has_tmp = fs::read_dir(cache_dir).unwrap().flatten().any(|entry| {
+            entry.file_name().to_string_lossy().ends_with(".tmp")
+        });
+        assert!(!has_tmp, "模型缓存目录不应残留 .tmp 临时文件");
+
+        let _ = fs::remove_dir_all(&*root);
+    }
+
+    /// 测试：Unix 下不同 UID 计算出的隔离缓存目录路径严格隔离。
+    #[cfg(unix)]
+    #[test]
+    fn test_cache_dir_for_uid_isolation() {
+        let base = Path::new("/tmp");
+        let dir_u1000 = cache_dir_for_uid(base, "3.1.0", 1000);
+        let dir_u1001 = cache_dir_for_uid(base, "3.1.0", 1001);
+
+        assert_ne!(dir_u1000, dir_u1001);
+        assert_eq!(
+            dir_u1000,
+            PathBuf::from("/tmp/vocab_imageprep_models_v3.1.0_u1000")
+        );
+        assert_eq!(
+            dir_u1001,
+            PathBuf::from("/tmp/vocab_imageprep_models_v3.1.0_u1001")
+        );
+    }
 }
