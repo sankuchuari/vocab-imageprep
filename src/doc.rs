@@ -512,7 +512,15 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
 
 /// 便捷文件路径入口（桌面端本地调试可直接传入图片路径）。
 pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> {
-    let img_bytes = fs::read(input_img_path.as_ref()).context("读取输入图片文件失败")?;
+    let path = input_img_path.as_ref();
+    let meta = fs::metadata(path).context("读取输入图片文件元数据失败")?;
+    anyhow::ensure!(
+        meta.len() <= MAX_INPUT_IMAGE_BYTES as u64,
+        "输入图像文件体积过大（{} bytes，上限 {} bytes）",
+        meta.len(),
+        MAX_INPUT_IMAGE_BYTES
+    );
+    let img_bytes = fs::read(path).context("读取输入图片文件失败")?;
     doc_main(&img_bytes)
 }
 
