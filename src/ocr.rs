@@ -961,4 +961,62 @@ mod tests {
             PathBuf::from("/tmp/vocab_imageprep_models_v3.1.0_u1001")
         );
     }
+    
+    #[test]
+    fn test_model_cache_atomic_replace_existing_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_atomic_replace_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("model.rten");
+
+        // 第一次写入
+        let first = write_model_atomically(
+            &dir,
+            "model.rten",
+            b"old model content",
+        )
+            .expect("首次写入应成功");
+
+        assert_eq!(
+            fs::read(&first).unwrap(),
+            b"old model content"
+        );
+
+        // 第二次写入：目标文件已经存在
+        let second = write_model_atomically(
+            &dir,
+            "model.rten",
+            b"new model content",
+        )
+            .expect("替换已存在的文件应成功");
+
+        assert_eq!(second, target);
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"new model content",
+            "目标文件必须完整替换为新内容"
+        );
+
+        // 检查没有残留临时文件
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().to_string();
+
+            assert!(
+                !name.ends_with(".tmp"),
+                "发现残留临时文件: {name}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
