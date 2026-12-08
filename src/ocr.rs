@@ -314,15 +314,6 @@ fn write_model_atomically(
             seq
         ));
 
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-
         let mut file = match create_model_temp_file(&temp_path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
