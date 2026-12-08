@@ -7,7 +7,12 @@
 //! - **内存与算力极致优化**：ONNX 输出张量直接合并反归一化、BT.601 灰度化与曝光/对比度 LUT 映射，
 //!   跳过三通道 `RgbImage` 分配与二次全图遍历，并直接消费张量切片避免输出缓冲拷贝。
 
-use std::{fs, io::{Cursor, Read}, path::Path, sync::OnceLock};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    path::Path,
+    sync::OnceLock,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use image::{
