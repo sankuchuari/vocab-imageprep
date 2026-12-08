@@ -963,4 +963,50 @@ mod tests {
             error
         );
     }
+
+    /// 安全测试：验证三个 CHW 通道中的所有浮点数都必须是有限值。
+    ///
+    /// 漏洞背景：
+    /// 当前 postprocess_to_gray 只检查前 1024 个浮点数，
+    /// G/B 通道及 R 通道后续区域中的 NaN/Inf 可以绕过校验。
+    ///
+    /// 攻击场景：
+    /// 在 G 通道中注入 NaN，或者在 B 通道中注入 Inf。
+    ///
+    /// 预期行为：
+    /// 只要参与灰度计算的任意一个浮点数不是有限值，
+    /// 就必须返回 Err，而不能继续生成灰度图。
+    #[test]
+    fn test_postprocess_to_gray_rejects_nan_and_inf_in_all_channels() {
+        let width = 2;
+        let height = 2;
+        let plane_size = width * height;
+
+        // G 通道注入 NaN，R 通道保持正常。
+        let mut g_nan = vec![0.5_f32; plane_size * 3];
+        g_nan[plane_size] = f32::NAN;
+
+        assert!(
+            postprocess_to_gray(&g_nan, width as u32, height as u32).is_err(),
+            "G 通道中的 NaN 必须被拒绝"
+        );
+
+        // B 通道注入正无穷。
+        let mut b_inf = vec![0.5_f32; plane_size * 3];
+        b_inf[plane_size * 2] = f32::INFINITY;
+
+        assert!(
+            postprocess_to_gray(&b_inf, width as u32, height as u32).is_err(),
+            "B 通道中的 Inf 必须被拒绝"
+        );
+
+        // B 通道注入负无穷。
+        let mut b_neg_inf = vec![0.5_f32; plane_size * 3];
+        b_neg_inf[plane_size * 2 + 1] = f32::NEG_INFINITY;
+
+        assert!(
+            postprocess_to_gray(&b_neg_inf, width as u32, height as u32).is_err(),
+            "B 通道中的负 Inf 必须被拒绝"
+        );
+    }
 }
