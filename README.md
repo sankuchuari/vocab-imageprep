@@ -285,7 +285,7 @@ chmod +x setup_ort_environment.sh
 
 ### 目录结构与产物校验
 
-目录结构与产物校验脚本执行完成后，会在项目根目录下生成以下归档结构并通过体积阈值自检：
+部署脚本执行完成后，会在项目根目录下生成以下归档结构并通过体积阈值自检：
 
 ```text
 environment/
@@ -358,7 +358,7 @@ class MainApplication : Application() {
 }
 ```
 
-> **缓存隔离说明**：库内部会自动在指定目录下创建版本及用户隔离目录（`vocab_imageprep_models_v<CARGO_PKG_VERSION>_u<USER>`），并通过 64 位 FNV-1a 内容指纹与 PID 临时文件原子替换（`fs::rename`）保证发版升级与多进程初始化安全。
+> **缓存隔离说明**：库内部会自动在指定目录下创建版本及用户隔离目录（Unix/Android 下按 POSIX 有效 UID 隔离为 vocab_imageprep_models_v<CARGO_PKG_VERSION>_u<EUID> 并收紧目录权限为 0700、缓存文件权限为 0600），通过 64 位 FNV-1a 内容指纹校验完整性，并使用独占临时文件（create_new(true)）配合跨平台原子替换（Unix rename / Windows 会话级命名互斥锁 + MoveFileExW 覆盖）保证发版升级与多进程并发初始化安全。
 
 ---
 
@@ -376,7 +376,7 @@ cargo doc --no-deps --document-private-items --open
 
 ## 📄 许可证
 
-本项目基于BSD-3-Clause开源，详见[LICENSE](LICENSE)。
+本项目基于 BSD-3-Clause 开源，详见 [LICENSE](LICENSE)。
 
 ```text
 BSD 3-Clause License
