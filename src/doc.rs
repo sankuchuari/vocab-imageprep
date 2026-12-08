@@ -232,9 +232,7 @@ mod linux_loader {
             }
         }
 
-        bail!(
-            "未在受信任路径找到 libonnxruntime.so，请通过环境变量 ORT_DYLIB_PATH 指定其绝对路径"
-        )
+        bail!("未在受信任路径找到 libonnxruntime.so，请通过环境变量 ORT_DYLIB_PATH 指定其绝对路径")
     }
 
     /// 零外部依赖探测 Linux 机器显卡类型（读取 PCI 设备厂商 ID 与设备节点）。
