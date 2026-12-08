@@ -449,6 +449,7 @@ fn write_model_atomically(
 /// * `base_dir` - 缓存根目录（如系统临时目录或自定义存储目录）。
 /// * `version` - 当前 crate 版本号（通常传入 `env!("CARGO_PKG_VERSION")`）。
 /// * `uid` - 当前进程有效用户 ID，用于在多用户共享目录下隔离权限边界。
+#[cfg(unix)]
 fn cache_dir_for_uid(base_dir: &Path, version: &str, uid: u32) -> PathBuf {
     base_dir.join(format!("vocab_imageprep_models_v{version}_u{uid}"))
 }
