@@ -1,0 +1,55 @@
+name: Cross-platform tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run all tests
+        run: cargo test --all-targets
+
+      - name: Run documentation tests
+        run: cargo test --doc
+
+      - name: Repeat concurrent cache tests
+        shell: bash
+        run: |
+          set -e
+
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "In-process concurrency test: round $i"
+            cargo test test_model_cache_concurrent_atomic_write
+          done
+
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "Cross-process concurrency test: round $i"
+            cargo test test_model_cache_cross_process_concurrent_write
+          done
