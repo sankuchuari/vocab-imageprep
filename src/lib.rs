@@ -198,11 +198,8 @@ pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
 /// 1. **零中间落盘**：预处理结果以单通道无压缩 BMP 字节流直接在内存中流转，不产生临时图片文件。
 /// 2. **适用场景**：适合桌面端 CLI 工具、跨语言 FFI 胶水层或本地文件批处理调用。
 pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
-    // 1. 读取图片文件并完成文档矫正、曝光增强、温和锐化与单通道 L8 BMP 编码
-    let processed_img_bytes = doc_main_from_path(image_path)?;
-
-    // 2. 直接将内存中的 BMP 字节流送入 OCR 引擎执行文本检测与识别
-    ocr::ocr_main(processed_img_bytes)
+    let response = process_image(image_path)?;
+    serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")
 }
 
 /// `rlib` 内存字节流主入口（端到端文档矫正与 OCR 识别，返回 JSON 字符串）。
