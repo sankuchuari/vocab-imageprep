@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(det_disk.len(), OCR_DET_BYTES.len());
         assert_eq!(rec_disk.len(), OCR_REC_BYTES.len());
         assert_eq!(dict_disk, OCR_DICT_BYTES);
-        
+
         // 3. 验证缓存目录中没有残留临时文件
         let cache_dir = det_path.parent().unwrap();
 
