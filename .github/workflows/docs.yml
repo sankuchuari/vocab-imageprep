@@ -27,14 +27,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
       - name: Build cargo doc
-        env:
-          RUSTDOCFLAGS: "--cfg docsrs --html-in-header doc-header.html"
         run: |
           cargo doc --no-deps --document-private-items
           # 根目录自动跳转到 crate 首页
           echo '<meta http-equiv="refresh" content="0; url=vocab_imageprep/index.html">' > target/doc/index.html
-          # 同步 assets 目录，保证相对路径 ../../../assets/logo.png 或复制后的图片有效
+          # 同步 assets 目录，保证文档内相对路径图片有效
           mkdir -p target/doc/assets
           cp -r assets/* target/doc/assets/ 2>/dev/null || true
 
