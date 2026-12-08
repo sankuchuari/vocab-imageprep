@@ -345,7 +345,6 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("第二个任务应在超时前收到 on_finished 回调");
         assert!(res2.is_err());
-
     }
 
     /// 安全测试：验证 TaskObserver 回调发生 Panic 时不会直接向外传播。
