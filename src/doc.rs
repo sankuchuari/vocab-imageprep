@@ -512,16 +512,31 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
 
 /// 便捷文件路径入口（桌面端本地调试可直接传入图片路径）。
 pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> {
-    let path = input_img_path.as_ref();
-    let meta = fs::metadata(path).context("读取输入图片文件元数据失败")?;
-    anyhow::ensure!(
-        meta.len() <= MAX_INPUT_IMAGE_BYTES as u64,
-        "输入图像文件体积过大（{} bytes，上限 {} bytes）",
-        meta.len(),
-        MAX_INPUT_IMAGE_BYTES
-    );
-    let img_bytes = fs::read(path).context("读取输入图片文件失败")?;
+    let file = fs::File::open(input_img_path.as_ref())
+        .context("打开输入图片文件失败")?;
+
+    let img_bytes = read_bounded(file, MAX_INPUT_IMAGE_BYTES)?;
     doc_main(&img_bytes)
+}
+
+/// 从已打开的文件中最多读取 limit + 1 字节，
+/// 用多出的 1 字节判断输入是否超限。
+fn read_bounded<R: Read>(reader: R, limit: usize) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(limit.min(1024 * 1024));
+    let max_read = limit as u64 + 1;
+
+    reader
+        .take(max_read)
+        .read_to_end(&mut bytes)
+        .context("读取输入文件失败")?;
+
+    anyhow::ensure!(
+        bytes.len() <= limit,
+        "输入文件体积过大（超过 {} bytes）",
+        limit
+    );
+
+    Ok(bytes)
 }
 
 /// 将 ONNX 模型输出浮点张量一步后处理为单通道灰度图（[`GrayImage`]）。
