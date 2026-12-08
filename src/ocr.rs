@@ -1072,9 +1072,7 @@ mod tests {
 
         let mut children = Vec::new();
 
-        for payload in &payloads {
-            let payload_string = String::from_utf8(payload.clone()).unwrap();
-
+        for i in 0..4 {
             let child = Command::new(&exe)
                 .arg("--exact")
                 .arg("ocr::tests::cross_process_writer_worker")
