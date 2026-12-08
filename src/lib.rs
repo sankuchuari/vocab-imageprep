@@ -1,4 +1,4 @@
-//! 端到端文档图像矫正与 OCR 文字识别引擎入口（`rlib`）。
+//! 端到端文档图像矫正与 OCR 文字识别引擎入口（`rlib`，版本 `3.5.0`）。
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png"
 )]
@@ -7,8 +7,12 @@
 )]
 #![doc = include_str!("../README.md")]
 //!
-//! 集成基于 ONNX Runtime 的文档曲面矫正引擎（`doc` / UVDoc）与基于 RTen 的轻量级文字识别引擎（`ocr` / PP-OCRv6），
-//! 全链路采用内存零落盘流转，支持桌面端与移动端多平台并发推理。
+//! # 架构概览
+//! 集成基于 ONNX Runtime 的文档曲面矫正引擎（[`doc`] / UVDoc）与基于 RTen 的轻量级文字识别引擎（[`ocr`] / PP-OCRv6），
+//! 全链路采用单通道 L8 无压缩 BMP 内存零落盘流转，提供：
+//! - **同步结构化与 JSON 双模式接口**：[`process_image`]、[`process_bytes`]、[`process_image_to_json`]、[`process_bytes_to_json`]。
+//! - **有界后台异步推理队列**：[`InferenceQueue`] 配合 [`CancelToken`] 与 Panic 隔离的 [`TaskObserver`]。
+//! - **跨平台硬件加速矩阵单一来源**：由 [`platform`] 统一调度 CoreML / DirectML / CUDA / ROCm / NNAPI / XNNPACK。
 
 pub mod doc;
 pub mod ocr;
@@ -24,7 +28,7 @@ pub use doc::{doc_main, doc_main_from_path};
 pub use ocr::{OcrResponse, TextBlock, ocr_main_structured, set_model_cache_dir};
 pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskId, TaskObserver};
 
-/// 检查 `environment` 目录下跨平台 ONNX Runtime 原生动态库是否完整，
+/// 检查 `environment/` 目录下跨平台 ONNX Runtime 原生动态库是否完整，
 /// 若检测到任意核心产物缺失，则自动调用对应平台的部署脚本完成下载与提取。
 ///
 /// * 在 Windows 平台下，通过 `powershell.exe` 执行 `setup_ort_environment.ps1`。
@@ -33,6 +37,9 @@ pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskId, T
 /// # 参数
 /// * `project_root` - 包含 `environment/` 目录及部署脚本的项目根目录路径。
 ///   若传入 `None`，默认使用编译期环境变量 `CARGO_MANIFEST_DIR`。
+///
+/// # 返回值
+/// 当所有核心平台动态库均已就绪或自动部署成功时返回 `Ok(())`。
 ///
 /// # 错误
 /// 在以下情况中将返回 [`std::io::Error`]：
@@ -136,7 +143,7 @@ pub fn ensure_ort_environment(project_root: Option<&Path>) -> std::io::Result<()
 /// 双引擎并发预热入口。
 ///
 /// # 描述
-/// 在下游应用启动阶段（如后台初始化线程）提前并行加载 `doc`（ONNX Runtime）与 `ocr`（RustO / RTen）模型进全局单例缓存，
+/// 在下游应用启动阶段（如后台初始化线程）提前并行加载 [`doc`]（ONNX Runtime）与 [`ocr`]（RustO / RTen）模型进全局单例缓存，
 /// 消除首张图片推理的冷启动延迟。
 ///
 /// # 特性
@@ -144,6 +151,9 @@ pub fn ensure_ort_environment(project_root: Option<&Path>) -> std::io::Result<()
 /// 2. **并行初始化**：通过 [`std::thread::scope`] 启动两个作用域线程同步拉起 [`doc::warmup`] 与 [`ocr::warmup`]，
 ///    相比串行加载可缩短约 35%~45% 的冷启动耗时。
 /// 3. **异常传播**：任一引擎初始化失败或线程发生 panic 时立即向上返回 `Err`，不会静默吞掉错误。
+///
+/// # 错误
+/// 当 `doc` 或 `ocr` 任一引擎初始化失败或子线程发生 Panic 时返回 [`anyhow::Error`]。
 pub fn warmup() -> Result<()> {
     // 稳态快路径：双引擎均已初始化时直接返回，避免重复创建 OS 线程
     if doc::is_warmed_up() && ocr::is_warmed_up() {
@@ -173,7 +183,7 @@ pub fn warmup() -> Result<()> {
 /// `rlib` 文件路径原生结构化主入口（端到端文档矫正与 OCR 识别）。
 ///
 /// # 描述
-/// 接收本地拍摄的图片文件路径，依次执行文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
+/// 接收本地拍摄的图片文件路径，依次执行有界文件读取、文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
 /// 直接返回结构化的 [`OcrResponse`]，免去 Rust 调用方二次反序列化 JSON 的开销。
 ///
 /// # 参数
@@ -181,6 +191,9 @@ pub fn warmup() -> Result<()> {
 ///
 /// # 返回值
 /// 成功时返回包含识别耗时、全文与文本框坐标列表的 [`OcrResponse`]。
+///
+/// # 错误
+/// 当文件打开失败、文件体积超过限制、图像解码异常或任意推理引擎失败时返回 [`anyhow::Error`]。
 pub fn process_image<P: AsRef<Path>>(image_path: P) -> Result<OcrResponse> {
     let processed_img_bytes = doc_main_from_path(image_path)?;
     ocr::ocr_main_structured(processed_img_bytes)
@@ -197,6 +210,9 @@ pub fn process_image<P: AsRef<Path>>(image_path: P) -> Result<OcrResponse> {
 ///
 /// # 返回值
 /// 成功时返回包含识别耗时、全文与文本框坐标列表的 [`OcrResponse`]。
+///
+/// # 错误
+/// 当输入体积超限、解码分辨率超限或任意推理引擎失败时返回 [`anyhow::Error`]。
 pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
     let processed_img_bytes = doc::doc_main(img_bytes)?;
     ocr::ocr_main_structured(processed_img_bytes)
@@ -210,6 +226,12 @@ pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
 ///
 /// # 参数
 /// * `image_path` - 输入图片文件的本地路径。
+///
+/// # 返回值
+/// 成功时返回符合 [`OcrResponse`] 结构的 JSON 字符串。
+///
+/// # 错误
+/// 当图像处理、OCR 推理或 JSON 序列化失败时返回 [`anyhow::Error`]。
 pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
     let response = process_image(image_path)?;
     serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")
@@ -222,6 +244,12 @@ pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
 ///
 /// # 参数
 /// * `img_bytes` - 原始编码图像字节切片。
+///
+/// # 返回值
+/// 成功时返回符合 [`OcrResponse`] 结构的 JSON 字符串。
+///
+/// # 错误
+/// 当图像处理、OCR 推理或 JSON 序列化失败时返回 [`anyhow::Error`]。
 pub fn process_bytes_to_json(img_bytes: &[u8]) -> Result<String> {
     let response = process_bytes(img_bytes)?;
     serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")

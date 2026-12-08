@@ -31,7 +31,7 @@ use ort::ep::{NNAPI, XNNPACK};
 /// - **macOS / iOS (`aarch64` / `x86_64`)**：挂载 Apple `CoreML` 后端。
 /// - **Windows (`x86_64`)**：依次注册 `DirectML`（通用显卡加速）与 `CUDA`（NVIDIA 显卡加速）。
 /// - **Linux (`x86_64`)**：动态加载模式下依次注册 `CUDA` 与 `ROCm`，未命中的后端由运行时自动跳过。
-/// - **Android (`aarch64` / `arm` / `x86_64`)**：API Level $\ge 29$ 时注册 `NNAPI`，并统一挂载 `XNNPACK` 加速 ARM NEON 算子。
+/// - **Android (`aarch64` / `arm` / `x86_64`)**：系统 API Level $\ge 29$ 时注册 `NNAPI`，并统一挂载 `XNNPACK` 加速 ARM NEON 算子。
 pub(crate) fn default_execution_providers() -> Vec<ExecutionProviderDispatch> {
     let mut eps = Vec::new();
 
@@ -91,10 +91,14 @@ pub(crate) fn attach_platform_providers(builder: SessionBuilder) -> Result<Sessi
     })
 }
 
-/// 解析 Android 系统 API Level。
+/// 解析 Android 系统 API Level 原始字节输出。
 ///
-/// 只接受有效的正整数；空字符串、非法字符、负数和零均视为无效。
-/// 返回 None 表示无法确认系统 API Level。
+/// # 描述
+/// 仅接受去除首尾空白后的合法正整数（`> 0`）；空字符串、非 UTF-8 字节、非法字符、负数或零均视为无效并返回 `None`，
+/// 确保在未知或异常系统属性下采取保守回退策略（不启用 NNAPI）。
+///
+/// # 参数
+/// * `raw` - 来自系统属性输出的标准输出字节切片。
 #[cfg(any(target_os = "android", test))]
 fn parse_android_api_level(raw: &[u8]) -> Option<i32> {
     let value = std::str::from_utf8(raw).ok()?.trim();
@@ -112,6 +116,15 @@ fn parse_android_api_level(raw: &[u8]) -> Option<i32> {
     Some(level)
 }
 
+/// 结合 `getprop` 子进程退出状态校验并解析 Android 系统 API Level。
+///
+/// # 描述
+/// 仅当子进程退出状态码为成功（`success == true`）时才委托 [`parse_android_api_level`] 解析 `stdout`；
+/// 若子进程异常退出，即使标准输出缓冲区残留合法数字也一律拒绝信任并返回 `None`。
+///
+/// # 参数
+/// * `success` - `getprop` 子进程是否以成功状态退出。
+/// * `stdout` - 子进程标准输出字节切片。
 #[cfg(any(target_os = "android", test))]
 fn parse_android_api_level_output(success: bool, stdout: &[u8]) -> Option<i32> {
     if !success {
@@ -121,13 +134,11 @@ fn parse_android_api_level_output(success: bool, stdout: &[u8]) -> Option<i32> {
     parse_android_api_level(stdout)
 }
 
-/// 读取并缓存 Android 系统 API Level（`ro.build.version.sdk`）。
+/// 读取并缓存当前 Android 设备的系统 API Level（`ro.build.version.sdk`）。
 ///
 /// # 特性
-/// 使用 [`OnceLock`] 缓存首次 `getprop` 子进程查询结果，避免后续会话重建重复派生进程；
-/// 读取并缓存 Android 系统 API Level（ro.build.version.sdk）。
-///
-/// 若属性读取或解析失败，返回 0，确保未知版本不会启用 NNAPI。
+/// - 使用 [`std::sync::OnceLock`] 缓存首次 `getprop` 子进程查询结果，避免后续会话重建重复派生进程。
+/// - 若子进程调用失败、返回非零退出码或输出无法解析，返回 `0`，确保未知版本保守回退至纯 XNNPACK/CPU 而不启用 NNAPI。
 #[cfg(target_os = "android")]
 fn android_api_level() -> i32 {
     static API_LEVEL: std::sync::OnceLock<i32> = std::sync::OnceLock::new();

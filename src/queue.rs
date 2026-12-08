@@ -1,7 +1,7 @@
 //! 异步 OCR 推理调度与任务队列模块。
 //!
 //! 提供有界后台单线程推理队列（[`InferenceQueue`]），支持任务的非阻塞提交、
-//! 协作式取消（[`CancelToken`]）以及基于观察者模式的细粒度进度回调（[`TaskObserver`]）。
+//! 协作式取消（[`CancelToken`]）以及基于观察者模式的细粒度进度与 Panic 隔离回调（[`TaskObserver`]）。
 
 use std::path::PathBuf;
 use std::sync::{
@@ -15,7 +15,7 @@ use anyhow::{Result, anyhow};
 
 use crate::{doc, ocr};
 
-/// 全局唯一推理任务标识符
+/// 全局唯一推理任务标识符。
 pub type TaskId = u64;
 
 /// 推理流水线细粒度执行阶段。
@@ -23,17 +23,17 @@ pub type TaskId = u64;
 /// 用于驱动前端进度条渲染与实时状态文案展示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessStage {
-    /// 任务已进入有界队列，等待后台工作线程调度
+    /// 任务已进入有界队列，等待后台工作线程调度。
     Queued,
-    /// 正在初始化并预热底层推理引擎与模型权重
+    /// 正在初始化并预热底层推理引擎与模型权重。
     WarmingUp,
-    /// 正在执行文档曲面矫正与图像灰度增强（UVDoc）
+    /// 正在执行文档曲面矫正与图像灰度增强（UVDoc）。
     Rectifying,
-    /// 正在执行文本行检测与字符识别（PP-OCRv6）
+    /// 正在执行文本行检测与字符识别（PP-OCRv6）。
     Recognizing,
-    /// 流水线全部执行完毕，已生成最终识别结果
+    /// 流水线全部执行完毕，已生成最终识别结果。
     Completed,
-    /// 任务在执行前或阶段切换时被外部主动取消
+    /// 任务在执行前或阶段切换时被外部主动取消。
     Cancelled,
 }
 
@@ -68,15 +68,16 @@ impl CancelToken {
 
 /// 待推理图像的输入数据源。
 pub enum ImageInput {
-    /// 本地文件系统中的图像路径
+    /// 本地文件系统中的图像路径。
     Path(PathBuf),
-    /// 内存中的原始图像编码字节流（如 JPEG / PNG / BMP）
+    /// 内存中的原始图像编码字节流（如 JPEG / PNG / BMP）。
     Bytes(Vec<u8>),
 }
 
 /// 推理任务生命周期与进度回调接口。
 ///
 /// 实现者需满足 `Send + 'static` 约束，以便安全跨越线程边界传递至后台推理工作线程。
+/// 若回调内部发生 Panic，[`InferenceQueue`] 会自动捕获并隔离异常，防止破坏后台工作线程。
 pub trait TaskObserver: Send + 'static {
     /// 当任务进入新阶段或进度更新时触发。
     ///
@@ -94,7 +95,7 @@ pub trait TaskObserver: Send + 'static {
     fn on_finished(&mut self, task_id: TaskId, result: Result<String>);
 }
 
-/// 封装在队列中流转的内部任务单元
+/// 封装在队列中流转的内部任务单元。
 struct QueuedJob {
     id: TaskId,
     input: ImageInput,
@@ -110,7 +111,7 @@ pub struct InferenceQueue {
     next_id: AtomicU64,
 }
 
-/// 进程级全局推理队列单例
+/// 进程级全局推理队列单例。
 static GLOBAL_QUEUE: OnceLock<InferenceQueue> = OnceLock::new();
 
 impl InferenceQueue {
@@ -123,6 +124,9 @@ impl InferenceQueue {
     }
 
     /// 创建指定容量的有界同步通道并启动后台推理工作线程。
+    ///
+    /// # 参数
+    /// * `capacity` - 有界队列最大缓冲任务数。
     ///
     /// # Panics
     /// 若操作系统拒绝创建后台线程（资源耗尽），将触发 panic。
@@ -183,6 +187,14 @@ impl InferenceQueue {
     }
 
     /// 安全触发观察者进度回调，捕获外部回调内部发生的 Panic，防止击穿后台工作线程。
+    ///
+    /// # 参数
+    /// * `job` - 当前正在执行的队列任务。
+    /// * `stage` - 流水线阶段标识。
+    /// * `progress` - 归一化进度值（`0.0..=1.0`）。
+    ///
+    /// # 返回值
+    /// 回调正常返回时返回 `Ok(())`；若观察者内部发生 Panic，返回包含错误描述的 `Err(String)`。
     fn notify_progress_safely(
         job: &mut QueuedJob,
         stage: ProcessStage,
@@ -192,10 +204,14 @@ impl InferenceQueue {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             job.observer.on_progress(id, stage, progress);
         }))
-        .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
+            .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
     }
 
     /// 安全触发观察者完成/终止回调，隔离 `on_finished` 内部的潜在 Panic。
+    ///
+    /// # 参数
+    /// * `job` - 当前正在执行的队列任务。
+    /// * `result` - 传递给观察者的最终执行结果。
     fn notify_finished_safely(job: &mut QueuedJob, result: Result<String>) {
         let id = job.id;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -205,9 +221,13 @@ impl InferenceQueue {
 
     /// 在后台工作线程中按顺序执行单个推理任务的完整流水线。
     ///
-    /// 执行流程：取消检查 -> 入队进度派发 -> 引擎预热 -> 文档曲面矫正 -> 二次取消检查 -> OCR 文字识别。
+    /// # 执行流程
+    /// 取消检查 -> 入队进度派发 -> 引擎预热 -> 文档曲面矫正 -> 二次取消检查 -> OCR 文字识别。
+    ///
+    /// # 异常隔离契约
+    /// 所有对 [`TaskObserver::on_progress`] 与 [`TaskObserver::on_finished`] 的调用均通过 `catch_unwind` 包裹；
+    /// 若观察者进度回调发生 Panic，立即中止当前任务并尝试调用 `on_finished` 通知失败，绝不向外展开导致工作线程退出。
     fn execute_job(job: &mut QueuedJob) {
-        // 宏：统一派发进度阶段；若观察者内部 Panic，则立即终止任务并尝试通过 on_finished 通知失败
         macro_rules! report_progress {
             ($stage:expr, $progress:expr) => {
                 if let Err(msg) = Self::notify_progress_safely(job, $stage, $progress) {

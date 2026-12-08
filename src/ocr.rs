@@ -1,8 +1,8 @@
 //! 文本检测与识别模块（基于 RustO / RTen PP-OCRv6 模型）。
 //!
 //! # 核心特性
-//! - **编译期模型内嵌与按需释放**：将检测模型、识别模型与字符字典静态嵌入二进制，首次运行时原子释放至版本及用户隔离缓存目录，
-//!   并通过内容哈希与符号链接校验防止缓存污染。
+//! - **编译期模型内嵌与按需释放**：将检测模型、识别模型与字符字典静态嵌入二进制，首次运行时原子释放至版本及真实有效 UID 隔离缓存目录，
+//!   并通过内容哈希、符号链接拒绝、`0700`/`0600` 权限收敛以及跨平台原子替换防止多进程并发缓存污染。
 //! - **管线精简加速**：关闭上游 `DOC` 模块已完成的曲面矫正、方向检测等前置模型，启用快速检测框评分过滤低置信度杂点。
 //! - **细粒度锁控制**：推理一结束立即释放全局 `Mutex<RustO>` 守卫，字符串拼接与 JSON 序列化不阻塞并发线程推理。
 
@@ -21,18 +21,20 @@ use rusto::{
 };
 use serde::Serialize;
 
-/// OCR 最大输入字节数
+/// OCR 入口单张输入图像允许的最大字节数（32 MB，防止超大载荷耗尽内存）。
 const MAX_OCR_INPUT_BYTES: usize = 32 * 1024 * 1024;
 
-/// 编译期直接将 OCR 检测模型、识别模型与字符字典打进 rlib 二进制产物中
+/// 编译期静态嵌入的 PP-OCRv6 文本检测模型权重字节流。
 const OCR_DET_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_det.rten");
+/// 编译期静态嵌入的 PP-OCRv6 文本识别模型权重字节流。
 const OCR_REC_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_rec.rten");
+/// 编译期静态嵌入的 PP-OCRv6 字符字典字节流。
 const OCR_DICT_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_dict.txt");
 
-/// 自定义模型缓存根目录覆盖（需在首次初始化前通过 [`set_model_cache_dir`] 设置）
+/// 自定义模型缓存根目录覆盖（需在首次初始化前通过 [`set_model_cache_dir`] 设置）。
 static CUSTOM_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// 全局单例缓存：RustO OCR 实例（单进程严格只初始化一次，内部通过 Mutex 保证并发推理线程安全）
+/// 全局单例缓存：RustO OCR 实例（单进程严格只初始化一次，内部通过 Mutex 保证并发推理线程安全）。
 static OCR_INSTANCE: OnceLock<Mutex<RustO>> = OnceLock::new();
 
 /// 查询 OCR 推理引擎是否已完成全局单例初始化。
@@ -46,13 +48,16 @@ pub(crate) fn is_warmed_up() -> bool {
 ///
 /// # 描述
 /// 将编译期通过 `include_bytes!` 嵌入二进制的检测模型、识别模型和字典释放到指定目录（未设置时默认回退至 `std::env::temp_dir()`），
-/// 供 `RustO::initialize` 加载。
+/// 供 `RustO::initialize` 加载。需在首次调用 [`warmup`] 或推理接口之前设置。
 ///
 /// # 特性
-/// 1. **版本与用户隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`（在共享临时目录下还追加用户标识并收紧权限为 `0700`），
-///    每次发版自动启用新目录，防止多用户目录抢占与旧版本缓存命中。
-/// 2. **原子写入与内容指纹校验**：通过长度 + 64 位 FNV-1a 内容哈希校验缓存完整性；需要更新时先写入带当前进程 PID 后缀的 `.tmp` 临时文件，
-///    写完后再调用 [`fs::rename`] 原子替换目标文件，防止多进程并发初始化时读到写了一半的损坏模型。
+/// 1. **版本与真实有效 UID 隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`；在 Unix 平台下通过 POSIX `geteuid()` 获取不可伪造的有效 UID
+///    拼接目录后缀（[`cache_dir_for_uid`]），并将目录权限收紧为 `0700`、缓存文件权限收紧为 `0600`。
+/// 2. **防符号链接劫持与跨平台原子替换**：拒绝任何符号链接目录或目标文件；需要更新时通过 `create_new(true)` 创建带 PID 与原子序号的 `.tmp` 临时文件，
+///    写完并 `sync_all()` 后调用 [`replace_file_atomically`] 完成原子替换（Unix 使用 `rename`，Windows 使用命名互斥锁 + `MoveFileExW` 覆盖）。
+///
+/// # 参数
+/// * `dir` - 期望存放模型缓存隔离目录的父级根目录路径。
 ///
 /// # 移动端（Android）部署说明
 /// 在 Android 环境中，默认临时目录可能无写入权限。上层应用既可调用此接口传入应用私有目录，
@@ -99,6 +104,9 @@ pub fn set_model_cache_dir<P: Into<PathBuf>>(dir: P) {
 ///
 /// # 作用
 /// 触发内部单例初始化，提前将模型释放至缓存目录并加载进内存，供外部 [`crate::warmup`] 统一调用。
+///
+/// # 错误
+/// 当内置模型释放异常或 `RustO::initialize` 加载失败时返回 [`anyhow::Error`]。
 pub fn warmup() -> Result<()> {
     get_or_init_ocr().map(|_| ())
 }
@@ -117,48 +125,59 @@ pub fn warmup() -> Result<()> {
 /// 2. **并发互斥特性**：`detect_text` 需要可变借用（`&mut RustO`），外层通过 [`Mutex`] 保证多线程调用时安全排队，
 ///    并在推理完成后第一时间释放锁。
 fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
-    // 无锁原子读取：若已完成初始化则直接返回缓存引用，跳过后续文件检查与模型加载
     if let Some(mutex) = OCR_INSTANCE.get() {
         return Ok(mutex);
     }
 
-    // 释放内置模型与字典文件到版本隔离的临时缓存目录
     let (det_path, rec_path, dict_path) = ensure_embedded_models()?;
-    // 构建 PP-OCRv6 初始化配置并加载 RTen 推理权重
     let config = InitializeConfig::ppv6(det_path, rec_path, dict_path);
     let ocr = RustO::initialize(config).map_err(|e| anyhow!("OCR 引擎初始化失败: {e:#}"))?;
 
-    // 写入全局单例（并发首次调用时仅执行一次闭包初始化）
     Ok(OCR_INSTANCE.get_or_init(|| Mutex::new(ocr)))
 }
 
-/// 单个识别文本块的结构化输出模型
+/// 单个识别文本块的结构化输出模型。
 #[derive(Debug, Clone, Serialize)]
 pub struct TextBlock {
+    /// 识别出的单行文本内容。
     pub text: String,
+    /// 文本识别置信度分数（范围 `0.0..=1.0`）。
     pub confidence: f32,
-    /// 四点顺时针坐标: `[[x1, y1], [x2, y2], [x3, y3], [x4, y4]]`
+    /// 文本框四点顺时针坐标: `[(x1, y1), (x2, y2), (x3, y3), (x4, y4)]`。
     pub box_points: [(f32, f32); 4],
 }
 
-/// OCR 识别接口最终序列化的顶层结构
+/// OCR 识别接口最终序列化的顶层结构。
 #[derive(Debug, Clone, Serialize)]
 pub struct OcrResponse {
+    /// OCR 检测与识别阶段总耗时（毫秒）。
     pub elapsed_ms: u128,
+    /// 按换行符拼接的完整识别文本。
     pub full_text: String,
+    /// 检出的结构化文本框列表。
     pub blocks: Vec<TextBlock>,
 }
 
 /// OCR 文本检测与识别结构化主入口。
 ///
 /// # 作用
-/// 接收上游 `DOC` 模块输出的预处理图像字节流（如单通道 BMP），执行 DBNet 文本检测与 CRNN 文本识别，
+/// 接收上游 `DOC` 模块输出的预处理图像字节流（如单通道 L8 BMP），校验输入体积上限后执行 DBNet 文本检测与 CRNN 文本识别，
 /// 直接返回包含耗时、全文及文本框坐标的 [`OcrResponse`] 结构体，供 Rust 调用方免去二次 JSON 反序列化。
 ///
 /// # 特性
-/// 1. **关闭冗余管线**：由于上游 UVDoc 已完成曲面矫正与方向对齐，此处显式关闭 `auto_unwarp`、`orientation_detection`
+/// 1. **独立体积门禁**：入口处首先校验 `processed_img_bytes.len() <= MAX_OCR_INPUT_BYTES`，超限直接拒绝，避免触发引擎初始化。
+/// 2. **关闭冗余管线**：由于上游 UVDoc 已完成曲面矫正与方向对齐，显式关闭 `auto_unwarp`、`orientation_detection`
 ///    等内置前置模型，大幅降低推理耗时。
-/// 2. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(guard)` 解锁，后续结果拼接不阻塞其他线程的推理请求。
+/// 3. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(guard)` 解锁，后续结果拼接不阻塞其他线程的推理请求。
+///
+/// # 参数
+/// * `processed_img_bytes` - 经过预处理或原始编码的图像字节数组。
+///
+/// # 返回值
+/// 成功时返回包含识别耗时、全文与文本框坐标列表的 [`OcrResponse`]。
+///
+/// # 错误
+/// 当输入体积超过 [`MAX_OCR_INPUT_BYTES`]、引擎初始化失败或文本检测识别失败时返回 [`anyhow::Error`]。
 pub fn ocr_main_structured(processed_img_bytes: Vec<u8>) -> Result<OcrResponse> {
     anyhow::ensure!(
         processed_img_bytes.len() <= MAX_OCR_INPUT_BYTES,
@@ -169,55 +188,43 @@ pub fn ocr_main_structured(processed_img_bytes: Vec<u8>) -> Result<OcrResponse> 
 
     let start = std::time::Instant::now();
 
-    // 1. 获取全局缓存的 RustO 实例并加锁获取可变守卫
     let ocr_mutex = get_or_init_ocr()?;
     let mut guard = ocr_mutex.lock();
 
-    // 2. 定制推理参数：关闭上游已处理的步骤，并过滤低置信度杂点框以减少无效 rec 识别次数
     let options = OcrRunOptions {
-        // 彻底关闭上游已完成的冗余模型步骤（曲面矫正、版面分析、方向检测、行分类）
         auto_unwarp: Some(false),
         layout_reading: Some(false),
         orientation_detection: Some(false),
         line_classification: Some(false),
-
-        // 检测前直接限制进入 DBNet 的最大边长，控制检测网络计算量
         pre_detection: Some(PreDetectionOptions {
             target_max_side: Some(960),
             ..Default::default()
         }),
-
-        // 检测后启用 fast 评分模式 + 过滤杂点小框，直接减少后续识别网络（rec）调用次数
         post_detection: Some(PostDetectionOptions {
             box_threshold: Some(0.6),
             score_mode: Some("fast".to_string()),
             min_side_len: Some(6.0),
             ..Default::default()
         }),
-
         ..Default::default()
     };
 
-    // 直接将内存字节流所有权移交 ImageSource::Bytes 执行检测与识别
     let result = guard.detect_text(&ImageSource::Bytes(processed_img_bytes), &options)?;
 
     // 显式提前释放锁，后续纯 CPU 字符串与结构体组装不阻塞其他线程推理
     drop(guard);
 
-    // 3. 解析识别结果并组装结构化文本块
     let (full_text, blocks) = match result {
         DetectTextResult::Structured(items) => {
-            // 预分配容量，避免动态扩容带来的内存重分配
             let mut blocks = Vec::with_capacity(items.len());
             for item in items {
                 blocks.push(TextBlock {
-                    text: item.text, // 直接转移 String 所有权，零拷贝
+                    text: item.text,
                     confidence: item.score,
                     box_points: item.box_points,
                 });
             }
 
-            // 借用 blocks 内部的 &str 一次性拼接出 full_text，避免重复分配中间字符串
             let full_text = blocks
                 .iter()
                 .map(|b| b.text.as_str())
@@ -240,6 +247,15 @@ pub fn ocr_main_structured(processed_img_bytes: Vec<u8>) -> Result<OcrResponse> 
 ///
 /// # 作用
 /// 调用 [`ocr_main_structured`] 完成检测与识别，并将结果序列化为 JSON 字符串。
+///
+/// # 参数
+/// * `processed_img_bytes` - 经过预处理或原始编码的图像字节数组。
+///
+/// # 返回值
+/// 成功时返回序列化的 JSON 字符串。
+///
+/// # 错误
+/// 当输入超限、推理失败或 JSON 序列化失败时返回 [`anyhow::Error`]。
 pub fn ocr_main(processed_img_bytes: Vec<u8>) -> Result<String> {
     let response = ocr_main_structured(processed_img_bytes)?;
     serde_json::to_string(&response).context("序列化 OCR JSON 结果失败")
@@ -255,6 +271,11 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// 以独占创建（`create_new(true)`）与私有权限（Unix `0600`）创建模型缓存临时文件。
+///
+/// # 描述
+/// 使用 `create_new(true)` 保证若目标路径已存在（包括悬空或指向外部文件的符号链接）时立即返回 `AlreadyExists` 错误，
+/// 绝不打开或跟随已有符号链接。
 fn create_model_temp_file(path: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -268,7 +289,20 @@ fn create_model_temp_file(path: &Path) -> std::io::Result<fs::File> {
     options.open(path)
 }
 
-/// 跨平台原子替换目标文件（Windows 下使用 `MOVEFILE_REPLACE_EXISTING` 覆盖已存在目标）。
+/// 跨平台原子替换目标文件。
+///
+/// # 平台实现细节
+/// - **Unix (`#[cfg(unix)]`)**：直接调用 [`std::fs::rename`]，由内核在 POSIX 文件系统上保证目录项原子替换，不跟随符号链接。
+/// - **Windows (`#[cfg(windows)]`)**：通过会话级命名互斥锁 `Local\vocab_imageprep_model_cache_replace_v1` 序列化跨进程替换操作，
+///   并调用 Win32 `MoveFileExW`（`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`）配合指数退避重试，
+///   安全覆盖已存在的目标文件且不产生目标文件短暂消失的空窗期。
+///
+/// # 参数
+/// * `source` - 已写入完整数据并刷盘的临时文件路径。
+/// * `destination` - 最终模型缓存目标文件路径。
+///
+/// # 错误
+/// 当系统调用失败、互斥锁等待超时或 Windows 瞬时共享冲突重试耗尽时返回 [`std::io::Error`]。
 #[cfg(unix)]
 fn replace_file_atomically(
     source: &std::path::Path,
@@ -276,6 +310,7 @@ fn replace_file_atomically(
 ) -> std::io::Result<()> {
     std::fs::rename(source, destination)
 }
+
 #[cfg(windows)]
 fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::c_void;
@@ -333,28 +368,25 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
         .chain(std::iter::once(0))
         .collect();
 
-    // Windows 命名 Mutex：
-    // 同一 Windows 会话中的多个进程共享这把锁。
     let mutex_name: Vec<u16> = "Local\\vocab_imageprep_model_cache_replace_v1"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
 
+    // SAFETY: mutex_name 为以 NUL 结尾的有效 UTF-16 宽字符串。
     let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
 
     if mutex.is_null() {
         return Err(std::io::Error::last_os_error());
     }
 
+    // SAFETY: mutex 为 CreateMutexW 返回的有效内核对象句柄。
     let wait_result = unsafe { WaitForSingleObject(mutex, MUTEX_WAIT_TIMEOUT_MS) };
 
     match wait_result {
-        WAIT_OBJECT_0 | WAIT_ABANDONED => {
-            // 成功获得锁。
-            // WAIT_ABANDONED 表示之前的持有进程异常退出，
-            // 当前进程已经获得该锁，可以继续执行。
-        }
+        WAIT_OBJECT_0 | WAIT_ABANDONED => {}
         WAIT_TIMEOUT => {
+            // SAFETY: 关闭已持有的有效互斥锁句柄。
             unsafe {
                 CloseHandle(mutex);
             }
@@ -367,6 +399,7 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
         WAIT_FAILED => {
             let error = std::io::Error::last_os_error();
 
+            // SAFETY: 关闭已持有的有效互斥锁句柄。
             unsafe {
                 CloseHandle(mutex);
             }
@@ -374,6 +407,7 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
             return Err(error);
         }
         other => {
+            // SAFETY: 关闭已持有的有效互斥锁句柄。
             unsafe {
                 CloseHandle(mutex);
             }
@@ -384,10 +418,9 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
         }
     }
 
-    // 锁已取得。把替换操作放进闭包，
-    // 确保无论成功还是失败，后面都会释放 Mutex。
     let operation_result = (|| -> std::io::Result<()> {
         for attempt in 0..MAX_ATTEMPTS {
+            // SAFETY: source_wide 与 destination_wide 均为以 NUL 结尾的有效 UTF-16 字符串指针。
             let result = unsafe {
                 MoveFileExW(
                     source_wide.as_ptr(),
@@ -413,7 +446,6 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
                 return Err(error);
             }
 
-            // 逐步退避：10ms、20ms、30ms……
             thread::sleep(Duration::from_millis(10 * (attempt as u64 + 1)));
         }
 
@@ -422,7 +454,7 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
         ))
     })();
 
-    // 释放命名 Mutex，并关闭 Windows 句柄。
+    // SAFETY: 当前线程正持有该互斥锁的所有权。
     let release_result = unsafe { ReleaseMutex(mutex) };
 
     let release_error = if release_result == 0 {
@@ -431,6 +463,7 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
         None
     };
 
+    // SAFETY: 释放句柄资源。
     unsafe {
         CloseHandle(mutex);
     }
@@ -444,11 +477,23 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
 
 /// 原子写入模型缓存文件。
 ///
-/// 安全约束：
-/// 1. 目标文件若为符号链接或非普通文件，直接拒绝。
-/// 2. 临时文件使用 create_new，禁止跟随或覆盖已有文件。
-/// 3. 写入完成并 sync_all 后，通过 rename 原子替换目标文件。
-/// 4. 临时文件名包含 PID 和递增序号，避免同进程并发写入冲突。
+/// # 安全约束
+/// 1. **目标校验**：目标文件若为符号链接或非普通文件（如目录），直接拒绝写入。
+/// 2. **独占临时文件**：通过 [`create_model_temp_file`]（`create_new(true)` + Unix `0600`）创建唯一临时文件（`.<name>.<pid>.<seq>.tmp`），
+///    禁止跟随或覆盖已有文件。
+/// 3. **刷盘与原子替换**：数据写入完成并调用 `sync_all()` 落盘后，通过 [`replace_file_atomically`] 原子替换目标文件；
+///    任何中途错误均自动清理临时文件，不留脏数据。
+///
+/// # 参数
+/// * `cache_dir` - 模型缓存目录路径。
+/// * `name` - 目标缓存文件名（如 `"ppocrv6_small_det.rten"`）。
+/// * `data` - 待写入的模型或字典原始字节切片。
+///
+/// # 返回值
+/// 成功时返回最终目标文件的 [`PathBuf`]。
+///
+/// # 错误
+/// 当目标为符号链接/目录、临时文件碰撞耗尽重试次数、写入刷盘失败或原子替换失败时返回 [`anyhow::Error`]。
 fn write_model_atomically(cache_dir: &Path, name: &str, data: &[u8]) -> Result<PathBuf> {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -456,7 +501,6 @@ fn write_model_atomically(cache_dir: &Path, name: &str, data: &[u8]) -> Result<P
 
     let target_path = cache_dir.join(name);
 
-    // 不允许目标路径是符号链接或其他特殊文件。
     match fs::symlink_metadata(&target_path) {
         Ok(meta) => {
             anyhow::ensure!(
@@ -479,7 +523,6 @@ fn write_model_atomically(cache_dir: &Path, name: &str, data: &[u8]) -> Result<P
 
     let mut last_error = None;
 
-    // create_new 保证临时文件已存在时不会打开它，更不会跟随符号链接。
     for _ in 0..32 {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp_path = cache_dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), seq));
@@ -510,7 +553,6 @@ fn write_model_atomically(cache_dir: &Path, name: &str, data: &[u8]) -> Result<P
                 .with_context(|| format!("写入临时模型文件失败: {}", temp_path.display()));
         }
 
-        // rename 替换的是目录项本身，不会跟随目标符号链接。
         if let Err(err) = replace_file_atomically(&temp_path, &target_path) {
             let _ = fs::remove_file(&temp_path);
             return Err(err)
@@ -526,36 +568,46 @@ fn write_model_atomically(cache_dir: &Path, name: &str, data: &[u8]) -> Result<P
 
 /// 计算指定版本号与有效用户 ID（UID）对应的隔离模型缓存目录路径。
 ///
+/// # 安全性说明
+/// 本函数仅使用调用方传入的可信内核态 `uid` 数值拼接路径，绝不读取外部可篡改的 `UID` 或 `USER` 环境变量。
+///
 /// # 参数
 /// * `base_dir` - 缓存根目录（如系统临时目录或自定义存储目录）。
 /// * `version` - 当前 crate 版本号（通常传入 `env!("CARGO_PKG_VERSION")`）。
-/// * `uid` - 当前进程有效用户 ID，用于在多用户共享目录下隔离权限边界。
+/// * `uid` - 当前进程有效用户 ID（通常由 [`current_effective_uid`] 提供）。
 #[cfg(unix)]
 fn cache_dir_for_uid(base_dir: &Path, version: &str, uid: u32) -> PathBuf {
     base_dir.join(format!("vocab_imageprep_models_v{version}_u{uid}"))
 }
 
-/// 获取当前进程的有效用户 ID（Effective UID）。
+/// 获取当前进程在操作系统内核中的有效用户 ID（Effective UID）。
 ///
 /// # 安全性说明
-/// 通过 POSIX 标准 FFI `geteuid()` 直接向内核查询真实有效 UID，
-/// 避免信任可被外部环境篡改的 `UID` 或 `USER` 环境变量。
+/// 通过 POSIX 标准系统调用 `geteuid()` 直接向内核查询真实有效 UID，
+/// 避免信任可被环境变量注入修改的 `UID` 或 `USER` 字符串。
 #[cfg(unix)]
 fn current_effective_uid() -> u32 {
     unsafe extern "C" {
         fn geteuid() -> u32;
     }
-    // SAFETY: geteuid() 是无副作用的只读系统调用，不会失败且不涉及指针解引用。
+    // SAFETY: geteuid() 是无副作用的只读 POSIX 系统调用，不会失败且不涉及内存解引用。
     unsafe { geteuid() }
 }
 
-/// 跨进程/多上下文测试与部署辅助入口：将内置模型与字典按版本与 UID 隔离释放至指定根目录。
+/// 将内置模型与字典按版本与用户隔离策略释放至指定根目录。
+///
+/// # 描述
+/// 独立于全局单例 [`CUSTOM_CACHE_DIR`] 的可参数化释放入口，既服务于 [`ensure_embedded_models`]，
+/// 也支持跨进程/多上下文隔离测试在独立临时目录中并发验证缓存行为。
 ///
 /// # 参数
-/// * `base_dir` - 指定的缓存根目录。
+/// * `base_dir` - 指定的缓存父级根目录。
 ///
 /// # 返回值
 /// 成功时依次返回 `(det_path, rec_path, dict_path)` 本地文件路径元组。
+///
+/// # 错误
+/// 当目录创建失败、目标目录或文件为符号链接、权限设置失败或原子写入失败时返回 [`anyhow::Error`]。
 fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
     #[cfg(unix)]
     let cache_dir = cache_dir_for_uid(base_dir, env!("CARGO_PKG_VERSION"), current_effective_uid());
@@ -570,7 +622,6 @@ fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, Path
         fs::create_dir_all(&cache_dir).context("创建临时模型缓存目录失败")?;
     }
 
-    // 校验目录本身不是符号链接，并在 Unix 上收紧权限为 0700
     let dir_meta = fs::symlink_metadata(&cache_dir).context("读取模型缓存目录元数据失败")?;
     anyhow::ensure!(
         !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
@@ -580,7 +631,6 @@ fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, Path
     #[cfg(unix)]
     set_private_cache_dir_permissions(&cache_dir)?;
 
-    // 校验缓存文件长度与内容指纹，不一致时通过安全原子写入更新
     let write_if_needed = |name: &str, data: &[u8]| -> Result<PathBuf> {
         let path = cache_dir.join(name);
         let expected_hash = fnv1a_64(data);
@@ -627,6 +677,7 @@ fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, Path
     Ok((det, rec, dict))
 }
 
+/// 在 Unix 平台下将模型缓存隔离目录权限收紧为 `0700`（仅所有者可读写执行）。
 #[cfg(unix)]
 fn set_private_cache_dir_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -640,13 +691,8 @@ fn set_private_cache_dir_permissions(path: &Path) -> Result<()> {
 /// 内置 OCR 模型文件按需释放与版本隔离缓存。
 ///
 /// # 作用
-/// 将编译期通过 `include_bytes!` 嵌入二进制的检测模型、识别模型和字典释放到缓存目录（优先使用 [`CUSTOM_CACHE_DIR`]，
-/// 否则使用系统临时目录），并返回三者的本地文件路径供 `RustO::initialize` 加载。
-///
-/// # 特性
-/// 1. **版本与用户隔离**：缓存目录名拼接 `CARGO_PKG_VERSION`；未配置自定义私有目录时，在 Unix 共享临时目录下追加用户标识并收紧权限为 `0700`。
-/// 2. **防符号链接劫持与内容指纹校验**：拒绝指向符号链接的目录或文件；校验已存在文件的字节长度与 64 位 FNV-1a 内容哈希，
-///    不一致时通过 PID 临时文件原子写入替换。
+/// 根据是否通过 [`set_model_cache_dir`] 配置了 [`CUSTOM_CACHE_DIR`]，选择对应根目录并委托 [`extract_embedded_models_to`]
+/// 完成安全释放与校验，返回检测模型、识别模型与字典的本地文件路径供 `RustO::initialize` 加载。
 fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
     match CUSTOM_CACHE_DIR.get() {
         Some(dir) => extract_embedded_models_to(dir),

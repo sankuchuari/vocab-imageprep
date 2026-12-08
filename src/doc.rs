@@ -2,8 +2,10 @@
 //!
 //! # 核心特性
 //! - **编译期内置模型**：通过 `include_bytes!` 将 `uvdoc.onnx` 静态打入二进制产物，运行时无需外置权重文件。
-//! - **多平台硬件加速与平滑回退**：自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、
+//! - **多平台硬件加速与平滑回退**：通过 [`crate::platform`] 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、
 //!   CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android），任何挂载或推理异常均平滑回退至 CPU。
+//! - **纵深输入与张量防御**：集成有界文件流读取（[`read_bounded`]）、三层图像解码解压炸弹防护（[`decode_image_safely`]），
+//!   以及全通道输出张量有限性校验（[`postprocess_to_gray`]）。
 //! - **内存与算力极致优化**：ONNX 输出张量直接合并反归一化、BT.601 灰度化与曝光/对比度 LUT 映射，
 //!   跳过三通道 `RgbImage` 分配与二次全图遍历，并直接消费张量切片避免输出缓冲拷贝。
 
@@ -28,30 +30,30 @@ use ort::{
 };
 use parking_lot::Mutex;
 
-/// 编译期静态嵌入的 UVDoc 文档矫正模型权重字节流
+/// 编译期静态嵌入的 UVDoc 文档矫正模型权重字节流。
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
 
-/// 模型推理输入长边下限（过小图像将等比放大至此下限以保证矫正细节）
+/// 模型推理输入长边下限（过小图像将等比放大至此下限以保证矫正细节）。
 const MIN_LONG_SIDE: u32 = 960;
-/// 模型推理输入长边上限（过大图像将等比缩小至此上限以控制显存与推理耗时）
+/// 模型推理输入长边上限（过大图像将等比缩小至此上限以控制显存与推理耗时）。
 const MAX_LONG_SIDE: u32 = 1440;
-/// 神经网络下采样/上采样特征图对齐步长
+/// 神经网络下采样/上采样特征图对齐步长。
 const NETWORK_STRIDE: u32 = 8;
-/// 最终输出图像默认长边上限（低压缩密度或低对比度图像回退值）
+/// 最终输出图像默认长边上限（低压缩密度或低对比度图像回退值）。
 const OUTPUT_MAX_LONG_SIDE: u32 = 896;
 
-/// 单张输入图片最大允许压缩体积（32 MB，防止超大载荷耗尽内存）
+/// 单张输入图片最大允许压缩体积（32 MB，防止超大载荷耗尽内存）。
 const MAX_INPUT_IMAGE_BYTES: usize = 32 * 1024 * 1024;
-/// 解码阶段允许的最大单边像素上限（防止恶意高分辨率图片引发解压炸弹 OOM）
+/// 解码阶段允许的最大单边像素上限（防止恶意高分辨率图片引发解压炸弹 OOM）。
 const MAX_DECODE_DIMENSION: u32 = 8192;
-/// 解码阶段允许的最大像素缓冲区分配上限（256 MB）
+/// 解码阶段允许的最大像素缓冲区分配上限（256 MB）。
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
-/// 解码阶段允许的最大总像素数上限（3200 万像素，形成体积与像素双阈值纵深防御）
+/// 解码阶段允许的最大总像素数上限（3200 万像素，形成体积与像素双阈值纵深防御）。
 const MAX_DECODE_TOTAL_PIXELS: u64 = 32_000_000;
 
-/// 全局单例缓存：ONNX Runtime Environment（单进程严格只允许构建一次）
+/// 全局单例缓存：ONNX Runtime Environment（单进程严格只允许构建一次）。
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
-/// 全局单例缓存：UVDoc ONNX Runtime Session（通过 Mutex 保证并发推理线程安全）
+/// 全局单例缓存：UVDoc ONNX Runtime Session（通过 Mutex 保证并发推理线程安全）。
 static DOC_SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
 
 /// 查询 DOC 推理引擎是否已完成全局单例初始化。
@@ -64,6 +66,9 @@ pub(crate) fn is_warmed_up() -> bool {
 /// 预热文档矫正推理引擎。
 ///
 /// 触发全局 [`ORT_ENV`] 与 [`DOC_SESSION`] 单例初始化，提前完成动态库加载、图优化与硬件 EP 绑定。
+///
+/// # 错误
+/// 当 ONNX Runtime 环境初始化或内置 `uvdoc.onnx` 模型加载失败时返回 [`anyhow::Error`]。
 pub fn warmup() -> Result<()> {
     get_or_init_session().map(|_| ())
 }
@@ -73,6 +78,12 @@ pub fn warmup() -> Result<()> {
 /// # 描述
 /// 在创建任何 [`Session`] 之前必须先调用此函数（[`get_or_init_session`] 内部已自动调用，
 /// 上层应用也可在启动阶段显式调用以提前暴露动态库缺失错误）。
+///
+/// # 返回值
+/// 成功时返回静态生命周期的 [`Environment`] 引用。
+///
+/// # 错误
+/// 当 Linux / Android 动态库解析失败、加载异常或运行时构建失败时返回 [`anyhow::Error`]。
 pub fn get_ort_env() -> Result<&'static Environment> {
     if let Some(env) = ORT_ENV.get() {
         return Ok(env);
@@ -125,7 +136,6 @@ pub fn get_ort_env() -> Result<&'static Environment> {
 /// 决定 ONNX Runtime 单个算子内部最多使用几个线程，默认移动端返回 `4`、桌面端返回物理核心数的一半（钳制在 `2..=6`），
 /// 同时支持用环境变量 `UVDOC_INTRA_THREADS`（合法范围 `1..=64`）覆盖。
 fn resolve_intra_threads() -> usize {
-    // 初始化默认线程数，区分移动端与桌面端
     let default_threads = if cfg!(any(target_os = "android", target_os = "ios")) {
         4 // 移动端通常 4 线程（匹配大核数量）推理速度最快且省电
     } else {
@@ -135,30 +145,24 @@ fn resolve_intra_threads() -> usize {
             .unwrap_or(4)
     };
 
-    // 读取环境变量 UVDOC_INTRA_THREADS，成功则转为 Option<String>，否则回退为 default_threads
     std::env::var("UVDOC_INTRA_THREADS")
-        // 转为 Option<String>
         .ok()
-        // 去掉前后空白并尝试解析为 usize
         .and_then(|v| v.trim().parse::<usize>().ok())
-        // 限制合法范围为 1..=64，写 0、负数、超大数或非数字都会被过滤掉，最终安全回退到 default_threads
         .filter(|&n| (1..=64).contains(&n))
-        // 回退为默认线程数
         .unwrap_or(default_threads)
 }
 
 /// 是否尝试走 GPU 的开关判断。
 ///
 /// # 描述
-/// 读取环境变量 `UVDOC_DISABLE_GPU`，决定是否尝试走 GPU 路线，默认返回 `true`。
+/// 读取环境变量 `UVDOC_DISABLE_GPU`，决定是否尝试走 GPU 路线；
+/// 当值为 `"1"`、`"true"`、`"yes"` 或 `"on"`（忽略大小写与首尾空白）时返回 `false`（强制走 CPU），默认返回 `true`。
 fn should_prefer_gpu() -> bool {
     match std::env::var("UVDOC_DISABLE_GPU") {
-        // 设置了该变量时，去掉前后空白并转成小写，匹配 "1"、"true"、"yes"、"on" 任一项则返回 false（禁用 GPU 尝试，直接走 CPU）；其他值返回 true
         Ok(val) => !matches!(
             val.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
         ),
-        // 未设置 UVDOC_DISABLE_GPU 时，返回 true（优先尝试 GPU）
         Err(_) => true,
     }
 }
@@ -268,40 +272,28 @@ mod linux_loader {
 /// 尝试构建 GPU 版 `Session`。
 ///
 /// # 作用
-/// 在允许尝试 GPU 的前提下，配置 `SessionBuilder`、挂载平台 EP，并尝试从内存字节流 [`UVDOC_MODEL_BYTES`] 加载模型；
-/// 只要中间任何一步没走通，就打印警告并返回 `Ok(None)` 交给外层回退 CPU，不让整个流程崩掉。
+/// 在允许尝试 GPU 的前提下，配置 `SessionBuilder`、通过 [`crate::platform::attach_platform_providers`] 挂载平台 EP，
+/// 并尝试从内存字节流 [`UVDOC_MODEL_BYTES`] 加载模型；只要中间任何一步未走通，就打印警告并返回 `Ok(None)` 交给外层回退 CPU。
 ///
-/// # 特性
-/// 1. **Linux 动态符号解析**：编译环境为 Linux 时，由于在 Linux 下开启了 `"load-dynamic"` 特性，
-///    `Session::builder(env)` 内部不会去寻找编译期静态链接的符号，而是直接从第一步加载好的全局动态库函数表里调用 `CreateSessionOptions` 创建出 `SessionBuilder`。
-/// 2. **多后端自动注册**：编译环境为 Linux 时，在 [`attach_platform_providers`] 内部，编译器通过
-///    `#[cfg(all(target_os = "linux", target_arch = "x86_64"))]` 命中 Linux 分支，往这个 `builder` 里塞入 CUDA 和 ROCm 的执行提供者配置，
-///    然后返回配置好的 `builder` 去加载模型。
+/// # 参数
+/// * `env` - 全局唯一的 ONNX Runtime [`Environment`] 引用。
+/// * `intra_threads` - 算子内部并行线程数。
+///
+/// # 返回值
+/// GPU 会话成功构建时返回 `Ok(Some(Session))`；GPU 被禁用或初始化失败时返回 `Ok(None)`。
 fn try_build_gpu_session(env: &Environment, intra_threads: usize) -> Result<Option<Session>> {
-    // 是否 GPU 优先，若为 false，直接返回 None 走 CPU 处理
     if !should_prefer_gpu() {
         return Ok(None);
     }
 
-    // 配置并构建 Session（Session::builder(env)）
-    // 创建构建器：基于传入的 env (get_or_init_session 中创建) 初始化 SessionBuilder
-    // 注意：编译环境为 Linux 时，由于在 Linux 下开启了 "load-dynamic" 特性，Session::builder(env) 内部不会去寻找编译期静态链接的符号，
-    // 而是直接从第一步加载好的全局动态库函数表里调用 CreateSessionOptions 创建出 SessionBuilder
     let builder = Session::builder(env)
         .map_err(|e| anyhow!("创建 GPU SessionBuilder 失败: {e}"))?
-        // 开启最高图优化：设置 GraphOptimizationLevel::Level3，让 ONNX Runtime 在加载时对计算图做更激进的算子融合与优化
-        // （换取更快的推理速度，首次初始化会多花一点时间）
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| anyhow!("设置图优化级别失败: {e}"))?
-        // 设置算子内并行线程数
         .with_intra_threads(intra_threads)
         .map_err(|e| anyhow!("设置线程数（intra_threads={intra_threads}）失败: {e}"))?;
 
-    // 按平台与架构挂载 Execution Provider（EP）
-    // 注意：编译环境为 Linux 时，在 attach_platform_providers 内部，编译器通过 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    // 命中 Linux 分支，往这个 builder 里塞入 CUDA 和 ROCm 的执行提供者配置，然后返回配置好的 builder 去加载模型
     let mut builder = match crate::platform::attach_platform_providers(builder) {
-        // GPU EP 挂载成功，得到 SessionBuilder
         Ok(b) => b,
         Err(err) => {
             eprintln!("警告：GPU EP 配置未生效，自动回退至 CPU: {err}");
@@ -309,8 +301,6 @@ fn try_build_gpu_session(env: &Environment, intra_threads: usize) -> Result<Opti
         }
     };
 
-    // 从内存字节加载模型：.commit_from_memory(UVDOC_MODEL_BYTES) 直接从编译期嵌入的 UVDOC_MODEL_BYTES
-    // （include_bytes!("../models/uvdoc.onnx")）读取模型权重并生成 Session，无需运行时再从外部存储设备读 .onnx 文件
     match builder.commit_from_memory(UVDOC_MODEL_BYTES) {
         Ok(session) => Ok(Some(session)),
         Err(err) => {
@@ -326,9 +316,12 @@ fn try_build_gpu_session(env: &Environment, intra_threads: usize) -> Result<Opti
 /// 不挂载额外 GPU EP，直接按默认 CPU 配置与指定 `intra_threads` 从 [`UVDOC_MODEL_BYTES`] 构建 `Session`，
 /// 作为 GPU 不可用或被禁用时的兜底路径。
 ///
-/// # 执行步骤
-/// 1. 创建 `Session::builder(env)`，设置 [`GraphOptimizationLevel::Level3`] 与 `with_intra_threads(intra_threads)`。
-/// 2. 调用 `commit_from_memory(UVDOC_MODEL_BYTES)` 加载模型；若失败，返回带模型字节大小和线程数的 [`anyhow::Error`] 向上抛出。
+/// # 参数
+/// * `env` - 全局唯一的 ONNX Runtime [`Environment`] 引用。
+/// * `intra_threads` - 算子内部并行线程数。
+///
+/// # 错误
+/// 当构建器配置或模型字节加载失败时返回 [`anyhow::Error`]。
 fn build_cpu_session(env: &Environment, intra_threads: usize) -> Result<Session> {
     Session::builder(env)
         .map_err(|e| anyhow!("创建 CPU SessionBuilder 失败: {e}"))?
@@ -351,42 +344,25 @@ fn build_cpu_session(env: &Environment, intra_threads: usize) -> Result<Session>
 /// 保证整个进程内 `uvdoc` 的 ONNX Runtime `Session` 只初始化一次并安全共享（`&'static Mutex<Session>`）。
 ///
 /// # 返回值
-/// 成功时返回 `&'static Mutex<Session>`（静态生命周期的互斥锁包装的 `Session` 引用），失败时返回 [`anyhow::Error`]。
-///
-/// # 调用方
-/// 被 [`warmup`] 和 [`doc_main`] 调用，确保整个进程内模型只加载一次，多次调用直接复用已初始化好的实例。
+/// 成功时返回 `&'static Mutex<Session>`，失败时返回 [`anyhow::Error`]。
 ///
 /// # 函数特性
-/// 1. **`Mutex<Session>` 的并发特性**：`Session` 在 [`doc_main`] 里需要 `&mut Session` 才能调用 `run`，
-///    所以外层包了一层 `Mutex` 来保证线程安全；代价是同一时刻只能有一个线程拿着锁做推理，其他线程需要排队等待锁释放。
-/// 2. **初始化失败不会卡死 `OnceLock`**：因为 `env` 和 `session` 的构建与 `.map_err(...)?` 都发生在 `get_or_init` 之前，
-///    如果中途出错会直接返回 `Err`，不会把半成品或错误状态写入 [`DOC_SESSION`]。
+/// 1. **`Mutex<Session>` 的并发特性**：`Session::run` 需要 `&mut Session`，外层通过 [`Mutex`] 保证多线程排队互斥访问，
+///    推理结束后立即 `drop(guard)` 释放锁。
+/// 2. **初始化失败不污染 `OnceLock`**：环境与模型加载均在 `get_or_init` 之前完成，失败直接返回 `Err`，允许后续重试。
 fn get_or_init_session() -> Result<&'static Mutex<Session>> {
-    // 检查是否已初始化，若有则直接返回实例
-    // DOC_SESSION 是模块级静态变量 static DOC_SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
-    // OnceLock::get() 是无锁的原子读取：如果之前已经有线程完成过初始化，这里会直接拿到 &'static Mutex<Session>
-    // 并立即返回 Ok(session)，跳过后续所有耗时的环境和模型初始化逻辑
     if let Some(session) = DOC_SESSION.get() {
         return Ok(session);
     }
 
-    // 整个进程唯一一次初始化并获取 Environment
     let env = get_ort_env()?;
-
-    // 通过算子内部线程数解析判断应配置的线程数
     let intra_threads = resolve_intra_threads();
 
-    // 优先尝试 GPU Session，失败或禁用时平滑回退到 CPU Session
     let session = match try_build_gpu_session(env, intra_threads)? {
-        // 成功返回 GPU Session
         Some(gpu_session) => gpu_session,
-        // 未启用 GPU 或 GPU Session 构建失败（返回 None），回退构建 CPU Session
         None => build_cpu_session(env, intra_threads)?,
     };
 
-    // 写入全局单例并返回
-    // 将构建好的 session 包进 Mutex::new(session)，交给 DOC_SESSION.get_or_init(...) 存入全局单例
-    // OnceLock::get_or_init 保证多线程并发首次调用时也只会真正执行一次闭包初始化，最终统一返回 &'static Mutex<Session>
     Ok(DOC_SESSION.get_or_init(|| Mutex::new(session)))
 }
 
@@ -395,9 +371,12 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>> {
 /// # 参数
 /// * `img_bytes` - 原始编码图片字节流。
 ///
+/// # 返回值
+/// 成功时返回解码后的 [`RgbImage`]。
+///
 /// # 错误
-/// 当输入体积超过 [`MAX_INPUT_IMAGE_BYTES`]、单边维度超过 [`MAX_DECODE_DIMENSION`]
-/// 或解码后总像素数超过 [`MAX_DECODE_TOTAL_PIXELS`] 时返回 [`anyhow::Error`]。
+/// 当输入体积超过 [`MAX_INPUT_IMAGE_BYTES`]、单边维度超过 [`MAX_DECODE_DIMENSION`]、
+/// 像素缓冲区分配超过 [`MAX_DECODE_ALLOC_BYTES`] 或总像素数超过 [`MAX_DECODE_TOTAL_PIXELS`] 时返回 [`anyhow::Error`]。
 fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
     anyhow::ensure!(
         img_bytes.len() <= MAX_INPUT_IMAGE_BYTES,
@@ -435,43 +414,30 @@ fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
 ///
 /// # 描述
 /// 全平台通用入口，模型已内置并单例缓存。接收内存图片字节流，输出适合下游 OCR 引擎直接消费的 L8 BMP 字节流。
+/// 当动态尺寸推理异常时自动降级至 `712x488` 标准分辨率重试（竖图自动旋正并在推理后还原方向）。
+///
+/// # 参数
+/// * `img_bytes` - 原始编码图像字节切片。
+///
+/// # 返回值
+/// 成功时返回单通道 8 位灰度无压缩 BMP 字节数组。
+///
+/// # 错误
+/// 当会话初始化失败、图像解码超限、模型推理失败或 BMP 编码异常时返回 [`anyhow::Error`]。
 pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
-    // 获取并锁定推理 Session
-    // 调用 get_or_init_session()? 获取全局单例中的 &'static Mutex<Session>
-    // 它的实际类型 &'static Mutex<Session> 可以拆成三层来看：
-    // 1. &'static（静态生命周期不可变引用）：借自模块级全局单例 static DOC_SESSION: OnceLock<Mutex<Session>>。只要进程还在运行，这个引用就一直有效，不会悬空
-    // 2. Mutex<...>（互斥锁容器）：提供线程安全的排他访问——同一时刻只允许一个线程拿到里面的 Session 来跑推理，其他线程调用 .lock() 时会阻塞等待
-    // 3. Session（ONNX Runtime 会话实例）：里面装着已加载并优化好的 uvdoc.onnx 模型与执行提供者配置，执行推理时需要可变借用（&mut Session）
     let session_mutex = get_or_init_session()?;
-
-    // 通过 .lock() 获取可变 Session 锁守卫（MutexGuard）
-    // 1. 它是一个 RAII guard，只要这个 guard 还在当前作用域内，当前线程就独占着这把锁
-    // 2. 通过 Deref / DerefMut 像 &mut Session 一样用。MutexGuard<'_, Session> 实现了 DerefMut<Target = Session>，
-    //    所以可以直接把它当成 &mut Session 传给 session.run(...)（或者通过 &mut *guard 显式拿到 &mut Session）
-    // 3. 离开作用域或显式 drop(guard) 时自动解锁。一旦 guard 被释放，锁就会立刻解开
     let mut guard = session_mutex.lock();
-
-    // 从加载好的 ONNX 模型 Session 里，取出“第 1 个输入节点”的名字，并复制成独立的 String 保存到 input_name 中，
-    // 方便后面调用 session.run(...) 时把输入张量传给正确的输入端口：
-    // 1. guard.inputs()：获取当前 ONNX Session 的输入元数据列表（模型导出时定义了几个输入节点，这里就列出它们的描述信息，而不是已经算出来的像素数据）
-    // 2. [0]：取列表里的第 0 个（也就是第一个）输入节点。uvdoc.onnx 这种单输入图像矫正模型通常只有一个输入端口，所以直接拿索引 0
-    // 3. .name()：读取这个输入节点在 ONNX 计算图里的名称（比如 "input" 或 "image" 之类的字符串切片，通常借用了 session 内部的生命周期）
-    // 4. .to_string()：把借来的字符串切片转换成拥有独立所有权的 String 存进 input_name。这样后面 run_inference_to_gray 传 &str 时，不会和 guard 的可变借用纠缠在一起
     let input_name = guard.inputs()[0].name().to_string();
 
     // 安全解码原图并计算尺寸（带解压炸弹限制）
     let orig_img = decode_image_safely(img_bytes)?;
-    // 通过 RgbImage::dimensions(&self) 获取原图宽高
     let (orig_w, orig_h) = orig_img.dimensions();
 
-    // 防止损坏图像导致后续 compute_optimal_size 出现 0 除 NaN
     if orig_w == 0 || orig_h == 0 {
         bail!("输入图像尺寸无效（width={orig_w}, height={orig_h}）");
     }
 
-    // 调用 compute_optimal_size(orig_w, orig_h) 得到模型推理尺寸 (opt_w, opt_h)
     let (opt_w, opt_h) = compute_optimal_size(orig_w, orig_h);
-    // 调用 compute_quality_aware_output_size 根据输入字节流与图像质量动态决定输出尺寸
     let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
 
     // 执行推理并直接输出单通道灰度图（零拷贝消费输出张量切片，失败时记录原因并降级至 712x488）
@@ -480,18 +446,14 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
         Ok(img) => img,
         Err(primary_err) => {
             eprintln!("警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理");
-            // 失败后判断是否为竖图
             let is_portrait = orig_h > orig_w;
-            // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则直接转移 orig_img 所有权为 working
             let working = if is_portrait {
                 imageops::rotate90(&orig_img)
             } else {
                 orig_img
             };
-            // 固定以 712 x 488 调用 run_inference_to_gray 并一步转为单通道灰度图
             let mut rectified_gray =
                 run_inference_to_gray(&mut guard, &input_name, &working, 712, 488)?;
-            // 若之前旋转过则用 imageops::rotate270 还原方向
             if is_portrait {
                 rectified_gray = imageops::rotate270(&rectified_gray);
             }
@@ -511,7 +473,20 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     sharpen_and_encode_bmp(&gray_img)
 }
 
-/// 便捷文件路径入口（桌面端本地调试可直接传入图片路径）。
+/// 便捷文件路径入口（安全有界读取后委托 [`doc_main`] 处理）。
+///
+/// # 描述
+/// 通过 [`fs::File::open`] 与 [`read_bounded`] 以 [`MAX_INPUT_IMAGE_BYTES`] 为上限流式读取文件内容，
+/// 在读取完整文件进入内存之前拦截超大文件或无限流设备（如 `/dev/zero`）。
+///
+/// # 参数
+/// * `input_img_path` - 本地输入图片文件路径。
+///
+/// # 返回值
+/// 成功时返回矫正增强后的单通道 L8 BMP 字节数组。
+///
+/// # 错误
+/// 当文件打开失败、文件体积超过 [`MAX_INPUT_IMAGE_BYTES`] 或后续矫正推理失败时返回 [`anyhow::Error`]。
 pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> {
     let file = fs::File::open(input_img_path.as_ref()).context("打开输入图片文件失败")?;
 
@@ -519,8 +494,21 @@ pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> 
     doc_main(&img_bytes)
 }
 
-/// 从已打开的文件中最多读取 limit + 1 字节，
-/// 用多出的 1 字节判断输入是否超限。
+/// 带字节上限的受控流式读取器。
+///
+/// # 描述
+/// 从任意实现了 [`Read`] 的数据源中最多读取 `limit + 1` 字节；若实际读出的字节数超过 `limit`，
+/// 则立即中止读取并返回错误，防止超大稀疏文件或特殊设备文件引发内存耗尽（OOM）。
+///
+/// # 参数
+/// * `reader` - 实现了 [`std::io::Read`] 的输入流（如 [`fs::File`] 或 [`Cursor`]）。
+/// * `limit` - 允许读取的最大字节数上限。
+///
+/// # 返回值
+/// 当输入流总字节数不超过 `limit` 时返回完整字节向量 `Vec<u8>`。
+///
+/// # 错误
+/// 当底层 I/O 读取异常或输入体积超过 `limit` 字节时返回 [`anyhow::Error`]。
 fn read_bounded<R: Read>(reader: R, limit: usize) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(limit.min(1024 * 1024));
     let max_read = limit as u64 + 1;
@@ -542,33 +530,28 @@ fn read_bounded<R: Read>(reader: R, limit: usize) -> anyhow::Result<Vec<u8>> {
 /// 将 ONNX 模型输出浮点张量一步后处理为单通道灰度图（[`GrayImage`]）。
 ///
 /// # 描述
-/// 把 ONNX 模型推理输出的浮点张量（`&[f32]`，按 CHW 通道优先排列）一步完成反归一化、
-/// BT.601 整数灰度转换与曝光/对比度 LUT 映射，直接还原为单通道灰度图（[`GrayImage`]）。
-///
-/// # 作用
-/// 合并原 `postprocess` 与灰度调色阶段，避免分配 3 通道 [`RgbImage`] 并减少一次全图内存遍历。
+/// 把 ONNX 模型推理输出的浮点张量（`&[f32]`，按 CHW 通道优先排列）一步完成全通道有限性校验、
+/// 反归一化、BT.601 整数灰度转换与曝光/对比度 LUT 映射，直接还原为单通道灰度图（[`GrayImage`]）。
 ///
 /// # 特性
-/// 1. **固定缩放倍率防过曝**：模型权重已内置固定，直接使用固定缩放倍率 `255.0`，替代早期启发式 `max_val <= 2.0` 遍历判断
-///    （若极暗图全图最大值在 `0..=2.0` 之间且模型输出为 `0..=255` 范围，启发式判断会被误乘 `255.0` 导致过曝），
-///    同时省去全图 `max_val` 遍历开销。
-/// 2. **切片长度安全校验**：循环里按 `plane_size + i` 和 `2 * plane_size + i` 索引 `data`，
-///    入口处显式校验 `data.len() >= plane_size * 3`，杜绝跨语言/移动端调用时触发越界 Panic。
-/// 3. **色彩丢失是有意的**：这一步直接将三通道合并为单通道灰度并拉伸对比度，适合文档文字识别；
-///    但如果是保留彩印/印章/照片细节的场景，需要评估是否合适。
-fn postprocess_to_gray(
-    // 输入 data 是 CHW 布局：
-    //  0..plane_size 是 R 通道，
-    //  plane_size..2*plane_size 是 G 通道，
-    //  2*plane_size..3*plane_size 是 B 通道
-    data: &[f32],
-    width: u32,
-    height: u32,
-) -> Result<GrayImage> {
-    // 计算单通道像素数与分配单通道目标缓冲区
+/// 1. **全通道浮点有限性校验**：对 R/G/B 三个通道共 `plane_size * 3` 个元素执行全量 `f32::is_finite()` 检查，
+///    杜绝任意通道中夹带 `NaN`/`Inf` 静默退化为全黑图像污染下游 OCR。
+/// 2. **固定缩放倍率防过曝**：使用固定倍率 `255.0`，省去全图极值遍历并防止极暗图过曝。
+/// 3. **切片长度安全校验**：入口显式校验 `data.len() >= plane_size * 3`，杜绝越界 Panic。
+///
+/// # 参数
+/// * `data` - CHW 布局的 ONNX 模型输出浮点切片。
+/// * `width` - 输出图像宽度（像素）。
+/// * `height` - 输出图像高度（像素）。
+///
+/// # 返回值
+/// 成功时返回单通道 [`GrayImage`]。
+///
+/// # 错误
+/// 当张量长度不足或包含任意 `NaN` / `Inf` 非法浮点值时返回 [`anyhow::Error`]。
+fn postprocess_to_gray(data: &[f32], width: u32, height: u32) -> Result<GrayImage> {
     let w = width as usize;
     let h = height as usize;
-    // plane_size 是单个颜色通道的像素总数（宽 × 高）
     let plane_size = w * h;
 
     // 显式长度检查，杜绝跨语言/移动端调用时触发越界 Panic
@@ -585,26 +568,21 @@ fn postprocess_to_gray(
         "模型输出张量包含非法浮点值（NaN/Inf）"
     );
 
-    // gray_buf 仅分配 plane_size 字节的 u8 数组，直接存放最终单通道灰度像素数据
     let mut gray_buf = vec![0u8; plane_size];
 
     // 预计算曝光 + 对比度 256 级查表
-    // 先算好 0..256 每个亮度值经过“曝光增益 1.25 + 对比度 1.25”变换并夹紧到 [0, 1]、再映射回 0..=255 的结果
     let exposure_gain = 1.25_f32;
     let contrast = 1.25_f32;
     let mut lut = [0u8; 256];
-    // 后面几百万个像素直接查数组 lut[luma]，不用每个像素都重复做浮点乘除
     for (i, slot) in lut.iter_mut().enumerate() {
         let val = i as f32 / 255.0;
         let exposed = (val * exposure_gain - 0.5) * contrast + 0.5;
         *slot = (exposed.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
 
-    // 模型权重已内置固定，直接使用固定缩放倍率 255.0，省去全图 max_val 遍历并防止极暗图过曝
     let scale = 255.0_f32;
 
     // 从 CHW 平面直接计算 BT.601 亮度并查表写入 gray_buf
-    // 用权重 77 * R + 150 * G + 29 * B 再右移 8 位（近似 0.299R + 0.587G + 0.114B）快速算亮度索引 luma，立刻用 lut[luma] 填入 gray_buf
     for (i, out_pixel) in gray_buf.iter_mut().enumerate() {
         let r = (data[i] * scale).round().clamp(0.0, 255.0) as u32;
         let g = (data[plane_size + i] * scale).round().clamp(0.0, 255.0) as u32;
@@ -613,32 +591,29 @@ fn postprocess_to_gray(
         *out_pixel = lut[luma];
     }
 
-    // 构造 GrayImage
-    // 因为 gray_buf 的长度刚好是 width * height，GrayImage::from_raw 可以零拷贝直接接管这块缓冲区生成 GrayImage
     GrayImage::from_raw(width, height, gray_buf).context("postprocess_to_gray 缓冲区尺寸不匹配")
 }
 
 /// 单通道灰度图温和 3x3 边缘锐化与无压缩 L8 BMP 编码。
 ///
 /// # 描述
-/// 对单通道灰度图执行温和 3x3 整数边缘锐化，并直接编码为无压缩单通道 BMP 字节流，
-/// 供下游 OCR 引擎通过 `ImageSource::Bytes` 读取。
+/// 对单通道灰度图执行温和 3x3 整数边缘锐化（`(center * 8 - neighbors) >> 2`），
+/// 并直接编码为无压缩单通道 L8 BMP 字节流，供下游 OCR 引擎通过 `ImageSource::Bytes` 读取。
 ///
-/// # 作用
-/// 在保持文字边缘清晰度的同时避免过度锐化导致笔画断裂，且零压缩开销、零画质损失。
+/// # 参数
+/// * `gray` - 待锐化编码的单通道灰度图。
 ///
-/// # 特性
-/// 1. **温和锐化核**：内圈像素采用 `(center * 8 - neighbors) >> 2`（等价于 `2 * center - 0.25 * sum(neighbors)`），
-///    相比强增益核更不易在细小笔画周围产生白边或断裂。
-/// 2. **无压缩编码**：输出单通道 L8 BMP（字节大小约为 `width * height + 1078` 字节文件头），内存传递时编解码耗时极低。
+/// # 返回值
+/// 成功时返回包含 1078 字节文件头及 L8 像素数据的 BMP 字节向量。
+///
+/// # 错误
+/// 当 BMP 编码器写入异常时返回 [`anyhow::Error`]。
 fn sharpen_and_encode_bmp(gray: &GrayImage) -> Result<Vec<u8>> {
     let (w, h) = gray.dimensions();
     let uw = w as usize;
     let uh = h as usize;
     let src = gray.as_raw();
 
-    // 极速整数 3x3 边缘锐化
-    // 在内圈像素（避开最外圈 1 像素边界）上，用中心像素 8 倍减去上下左右四邻域之和，再算术右移 2 位（相当于除以 4）并夹紧到 0..=255，让文字边缘更清楚
     let mut sharp_buf = src.clone();
     if uw > 2 && uh > 2 {
         for y in 1..(uh - 1) {
@@ -656,7 +631,6 @@ fn sharpen_and_encode_bmp(gray: &GrayImage) -> Result<Vec<u8>> {
         }
     }
 
-    // 直接编码为无压缩 BMP 字节流，零压缩开销、零画质损失
     let mut buf = Vec::with_capacity(uw * uh + 1078);
     let mut encoder = BmpEncoder::new(&mut buf);
     encoder
@@ -669,30 +643,12 @@ fn sharpen_and_encode_bmp(gray: &GrayImage) -> Result<Vec<u8>> {
 ///
 /// # 描述
 /// 当原图长边超过 `max_long` 时，按比例缩小到长边不超过 `max_long`，输出 `(target_w, target_h)`；
-/// 如果原图本来就不超过 `max_long`，就直接原封不动返回 `(orig_w, orig_h)`
-/// （常用于控制最终输出/编码图像的尺寸上限，避免大图体积过大或耗时过长）。
-///
-/// # 作用
-/// 得到矫正后目标尺寸 `(final_w, final_h)`。
-///
-/// # 特性
-/// 1. **不做步长对齐**：这个函数只做“超长边等比缩放”，不会把宽高凑成 [`NETWORK_STRIDE`] 的整数倍，
-///    更适合最终导出/压缩阶段控制分辨率上限。
-/// 2. **极小概率的 1px 误差**：长边那一条边理论上应接近 `max_long`，但因为宽和高各自 `.round()` 取整，
-///    极端长宽比下可能相差 1 个像素左右。
-/// 3. **输入为 0 的情况**：若 `orig_w == 0` 且 `orig_h == 0`，`long` 为 `0`；若 `max_long >= 0` 会直接返回 `(0, 0)`，
-///    若 `max_long` 设为 `0` 且 `long > 0`，`scale` 为 `0.0`，最终会返回 `(0, 0)`。
+/// 如果原图本来就不超过 `max_long`，直接返回 `(orig_w, orig_h)`。
 fn compute_target_output_size(orig_w: u32, orig_h: u32, max_long: u32) -> (u32, u32) {
-    // 判断长边是否超限
-    // 取出原图宽、高中较大的那个作为 long
     let long = orig_w.max(orig_h);
-    // 如果长边小于或等于 max_long，说明图片尺寸已经在允许上限内，直接返回原宽高 (orig_w, orig_h)，不做多余缩放
     if long <= max_long {
         return (orig_w, orig_h);
     }
-    // 计算等比缩小比例并四舍五入输出
-    // long > max_long，所以 scale = max_long as f32 / long as f32 一定在 0.0 到 1.0 之间（等比缩小）
-    // 宽和高各自乘上 scale，用 .round() 四舍五入到最近整数再转回 u32
     let scale = max_long as f32 / long as f32;
     (
         (orig_w as f32 * scale).round() as u32,
@@ -700,60 +656,35 @@ fn compute_target_output_size(orig_w: u32, orig_h: u32, max_long: u32) -> (u32, 
     )
 }
 
-/// 计算模型最优推理推理输入尺寸（对齐网络步长）。
+/// 计算模型最优推理输入尺寸（对齐网络步长 [`NETWORK_STRIDE`]）。
 ///
 /// # 描述
 /// 根据原图宽高 `(orig_w, orig_h)`，按比例把长边限制在 `[MIN_LONG_SIDE, MAX_LONG_SIDE]` 之间，
-/// 再把宽和高都对齐到网络步长 [`NETWORK_STRIDE`] 的整数倍，输出 `(target_w, target_h)` 给后面的预处理缩放和模型推理使用。
-///
-/// # 作用
-/// 得到模型推理尺寸 `(opt_w, opt_h)`。
-///
-/// # 特性
-/// 1. **宽高比轻微微调**：因为 `scale` 先等比缩放，紧接着宽和高又各自 `.round()` 对齐到了 [`NETWORK_STRIDE`] 的整数倍，
-///    最终比例可能和原图差几个像素，属于对齐步长时的正常 trade-off。
-/// 2. **假设输入有效**：`orig_w` 和 `orig_h` 正常情况下应大于 `0`；如果传入 `0`，`long_side` 为 `0.0` 做除法会出现 `NaN`/`inf`，
-///    实际调用前需保证原图尺寸非零。
+/// 再将宽高分别对齐到 [`NETWORK_STRIDE`]（`8`）的整数倍。调用前需保证 `orig_w > 0 && orig_h > 0`。
 fn compute_optimal_size(orig_w: u32, orig_h: u32) -> (usize, usize) {
-    // 找长边并钳制到目标范围
-    // orig_w.max(orig_h) 取出原图宽、高里的较大值作为“长边”
     let long_side = orig_w.max(orig_h) as f32;
-    // .clamp(MIN_LONG_SIDE as f32, MAX_LONG_SIDE as f32) 把长边压在允许区间内：太小就放大到下限，太大就缩小到上限，中间则保持原长边不变
     let target_long = long_side.clamp(MIN_LONG_SIDE as f32, MAX_LONG_SIDE as f32);
-    // scale = target_long / long_side 算出等比缩放比例（长边缩小 scale < 1，放大 scale > 1，不变则是 1.0）
     let scale = target_long / long_side;
 
-    // 闭包 align：对齐到 NETWORK_STRIDE 的倍数
     let align = |val: f32| -> usize {
-        // 神经网络（比如带下采样/上采样的卷积或矫正网络）要求输入宽高能被步长（当前 NETWORK_STRIDE = 8）整除，否则特征图尺寸对不上或容易报错
-        // val / NETWORK_STRIDE as f32 算出“占了几个步长”，.round() 四舍五入取整，.max(1) 保证至少是 1 个步长（防止变成 0），再乘回 NETWORK_STRIDE 得到对齐后的像素边长
         let rounded = ((val / NETWORK_STRIDE as f32).round() as u32).max(1) * NETWORK_STRIDE;
         rounded as usize
     };
 
-    // 返回对齐后的 (宽, 高)
     (align(orig_w as f32 * scale), align(orig_h as f32 * scale))
 }
 
 /// 图像质量感知的自适应输出尺寸决策。
 ///
 /// # 描述
-/// 根据原图分辨率、输入字节压缩密度及边缘对比度，动态决定输出长边上限：
-/// - 高压缩密度（`>= 120 KB/MP`）且高边缘梯度（`>= 14.0`）的清晰文档图：输出长边上限设为 `768`（兼顾速度与识别率）。
-/// - 中等清晰度（`>= 60 KB/MP` 且梯度 `>= 8.0`）：输出长边上限设为 `832`。
-/// - 低清/模糊/高压缩图像：保留最高上限 [`OUTPUT_MAX_LONG_SIDE`]（`896`）。
-///
-/// # 特性
-/// - **抗周期混叠采样**：采用质数步长 `5` 配合随行号变化的水平错位偏移 `((y * 3) % 5)`，
-///   防止规则方格本、横线纸或等距行排版与固定偶数采样步长产生相位共振导致梯度误判为 0。
+/// 根据原图分辨率、输入字节压缩密度及边缘对比度（采用质数步长 `5` + 行错位抗周期混叠采样），
+/// 动态决定输出长边上限（`768` / `832` / [`OUTPUT_MAX_LONG_SIDE`] `896`）。
 fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) -> (u32, u32) {
     let (orig_w, orig_h) = orig_img.dimensions();
 
-    // 1. 计算输入压缩密度（Bytes per Megapixel，每百万像素字节数）
     let megapixels = (orig_w as f64 * orig_h as f64).max(1.0) / 1_000_000.0;
     let bytes_per_mp = raw_bytes_len as f64 / megapixels;
 
-    // 2. 快速采样评估图像局部对比度/锐度（质数步长 + 行错位抗混叠，耗时 < 0.2ms）
     let raw = orig_img.as_raw();
     let w = orig_w as usize;
     let h = orig_h as usize;
@@ -766,7 +697,6 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
             let x_start = 2 + ((y * 3) % 5);
             for x in (x_start..w - 2).step_by(5) {
                 let idx = row + x * 3;
-                // 近似亮度差（只看绿色通道即可代表主要亮度梯度）
                 let c = raw[idx + 1] as i32;
                 let right = raw[idx + 3 + 1] as i32;
                 let down = raw[idx + w * 3 + 1] as i32;
@@ -781,13 +711,12 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
         0.0
     };
 
-    // 3. 综合决策目标长边上限
     let adaptive_max_long = if bytes_per_mp >= 120_000.0 && avg_gradient >= 14.0 {
         768
     } else if bytes_per_mp >= 60_000.0 && avg_gradient >= 8.0 {
         832
     } else {
-        OUTPUT_MAX_LONG_SIDE // 896
+        OUTPUT_MAX_LONG_SIDE
     };
 
     compute_target_output_size(orig_w, orig_h, adaptive_max_long)
