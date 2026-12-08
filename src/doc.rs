@@ -948,7 +948,7 @@ mod tests {
 
         let result = doc_main_from_path(&path);
 
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
 
         assert!(
             result.is_err(),
