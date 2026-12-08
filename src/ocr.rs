@@ -263,6 +263,56 @@ fn create_model_temp_file(path: &Path) -> std::io::Result<fs::File> {
     options.open(path)
 }
 
+/// 跨平台原子替换目标文件（Windows 下使用 `MOVEFILE_REPLACE_EXISTING` 覆盖已存在目标）。
+fn replace_file_atomically(temp_path: &Path, target_path: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        fs::rename(temp_path, target_path)
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+        unsafe extern "system" {
+            fn MoveFileExW(
+                lpExistingFileName: *const u16,
+                lpNewFileName: *const u16,
+                dwFlags: u32,
+            ) -> i32;
+        }
+
+        let src_wide: Vec<u16> = temp_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_wide: Vec<u16> = target_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        // SAFETY: src_wide 与 dst_wide 均为以 NUL 结尾的有效 UTF-16 宽字符串指针。
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+}
+
+
 /// 原子写入模型缓存文件。
 ///
 /// 安全约束：
