@@ -375,11 +375,7 @@ mod tests {
                 panic!("模拟恶意或异常 TaskObserver 回调");
             }
 
-            fn on_finished(
-                &mut self,
-                _task_id: TaskId,
-                _result: Result<String>,
-            ) {
+            fn on_finished(&mut self, _task_id: TaskId, _result: Result<String>) {
                 self.finished.store(true, Ordering::SeqCst);
             }
         }
