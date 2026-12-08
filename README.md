@@ -9,12 +9,12 @@
 整合 **UVDoc**（基于 ONNX Runtime 的文档几何矫正与曝光增强）与 **PP-OCRv6**（基于 RustO / RTen 的文本检测与识别），
 全链路纯内存字节流流转（单通道 L8 无压缩 BMP），支持桌面端与移动端多线程安全调用。
 
-![Rust](https://img.shields.io/badge/Rust-1.75%2B-dea584?style=for-the-logo\&logo=rust\&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-1.85%2B-dea584?style=for-the-logo\&logo=rust\&logoColor=white)
 ![Platforms](https://img.shields.io/badge/Platform-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Android-blue?style=for-the-square\&logo=linux\&logoColor=white)
 ![Engine](https://img.shields.io/badge/Engine-UVDoc%20%2B%20PP--OCRv6-orange?style=for-the-square)
 ![Memory](https://img.shields.io/badge/Memory-In--Process%20Zero--Copy-brightgreen?style=for-the-square)
 ![Thread](https://img.shields.io/badge/Safety-Send%20%2B%20Sync%20Safe-8A2BE2?style=for-the-square)
-![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-square)
+![License](https://img.shields.io/badge/License-BSD--3--Clause-yellow?style=for-the-square)
 
 **全链路数据流**
 
@@ -29,6 +29,7 @@
 
 ## 目录
 
+- [系统架构与全链路数据流](#-系统架构与全链路数据流)
 - [核心特性](#-核心特性)
 - [快速上手](#-快速上手)
 - [跨平台动态库环境部署说明](#-跨平台动态库环境部署说明onnx-runtime)
@@ -78,12 +79,23 @@ flowchart LR
 ---
 ## 🎯 核心特性
 
-|                                              徽章                                             | 特性                         | 说明                                                                                                                                                                                  |
+|                                             徽章                                              | 特性                         | 说明                                                                                                                                                                                  |
 | :-------------------------------------------------------------------------------------------: | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|   ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-square)  | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
-|   ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-square)  | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
+|  ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-square)   | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
+|  ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-square)   | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
 | ![Concurrency](https://img.shields.io/badge/Concurrency-有界队列-e05d44?style=for-the-square) | **高并发与安全防护**         | 全局单例懒加载 + 细粒度互斥锁控制；内置图像解压炸弹（Decompression Bomb）分辨率与内存上限保护；提供有界后台异步推理队列（`InferenceQueue`）与协作式取消（`CancelToken`）。            |
 |       ![Export](https://img.shields.io/badge/Export-双模式-6f42c1?style=for-the-square)       | **双模式结果导出**           | 支持零反序列化开销的结构化 `OcrResponse` 输出，也提供序列化 JSON 字符串入口，适配纯 Rust 调用方与 FFI / 跨语言接口。                                                                  |
+
+## ⚡ 实际推理性能基准
+
+> **测试样本**：高分辨率双栏英语课本实拍图（含 36 个高频词条与多行中文释义），Release 模式（`--release`）端到端全链路实测（包含图像解码、UVDoc 文档曲面矫正、灰度锐化、PP-OCRv6 检测与识别）。
+
+| 测试平台                                           |        推理后端        | 首次冷启动（含模型加载） | 稳态热推理（`warmup` 后） |  单页词条检出率   |
+|:---------------------------------------------------|:----------------------:|:------------------------:|:-------------------------:|:-----------------:|
+| **macOS** (`aarch64-apple-darwin` · Apple Silicon) |     CoreML / RTen      |        `~5.13 s`         | **`~1.80 s`**（OCR 阶段） | `36 / 36`（100%） |
+| **Windows** (`x86_64-pc-windows-msvc`)             | DirectML / CUDA / RTen |        `~5.28 s`         | **`~2.28 s`**（OCR 阶段） | `36 / 36`（100%） |
+
+* **架构收益说明**：调用 `warmup()` 后，双引擎模型常驻内存单例，稳态请求自动命中无锁快路径，**彻底消除首次模型加载与动态库初始化开销**，后续单页端到端处理稳定在 **2 秒左右**。
 
 ---
 
@@ -183,7 +195,7 @@ chmod +x setup_ort_environment.sh
 ./setup_ort_environment.sh --force-redownload
 
 ```
-```markdown
+### 目录结构与产物校验
 目录结构与产物校验脚本执行完成后，会在项目根目录下生成以下归档结构并通过体积阈值自检：
 
 ```text
@@ -274,7 +286,6 @@ cargo doc --no-deps --document-private-items --open
 ---
 
 ## 📄 许可证
-```markdown
 本项目基于BSD-3-Clause开源，详见[LICENSE](LICENSE)。
 
 ```text
