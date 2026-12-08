@@ -391,7 +391,7 @@ fn try_build_gpu_session(env: &Environment, intra_threads: usize) -> Result<Opti
     // 按平台与架构挂载 Execution Provider（EP）
     // 注意：编译环境为 Linux 时，在 attach_platform_providers 内部，编译器通过 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     // 命中 Linux 分支，往这个 builder 里塞入 CUDA 和 ROCm 的执行提供者配置，然后返回配置好的 builder 去加载模型
-    let mut builder = match attach_platform_providers(builder) {
+    let mut builder = match crate::platform::attach_platform_providers(builder) {
         // GPU EP 挂载成功，得到 SessionBuilder
         Ok(b) => b,
         Err(err) => {
