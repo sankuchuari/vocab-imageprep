@@ -117,7 +117,9 @@ fn parse_android_api_level(raw: &[u8]) -> Option<i32> {
 ///
 /// # 特性
 /// 使用 [`OnceLock`] 缓存首次 `getprop` 子进程查询结果，避免后续会话重建重复派生进程；
-/// 若属性读取或解析失败，默认按现代设备（API Level `29`）处理。
+/// 读取并缓存 Android 系统 API Level（ro.build.version.sdk）。
+///
+/// 若属性读取或解析失败，返回 0，确保未知版本不会启用 NNAPI。
 #[cfg(target_os = "android")]
 fn android_api_level() -> i32 {
     static API_LEVEL: OnceLock<i32> = OnceLock::new();
