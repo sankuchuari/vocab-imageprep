@@ -155,6 +155,13 @@ pub struct OcrResponse {
 ///    等内置前置模型，大幅降低推理耗时。
 /// 2. **提前释放互斥锁**：`detect_text` 推理一结束立即调用 `drop(guard)` 解锁，后续结果拼接不阻塞其他线程的推理请求。
 pub fn ocr_main_structured(processed_img_bytes: Vec<u8>) -> Result<OcrResponse> {
+    anyhow::ensure!(
+        processed_img_bytes.len() <= MAX_OCR_INPUT_BYTES,
+        "OCR 输入图像过大（{} bytes，上限 {} bytes）",
+        processed_img_bytes.len(),
+        MAX_OCR_INPUT_BYTES
+    );
+
     let start = std::time::Instant::now();
 
     // 1. 获取全局缓存的 RustO 实例并加锁获取可变守卫
