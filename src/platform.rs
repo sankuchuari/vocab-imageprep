@@ -136,3 +136,57 @@ fn android_api_level() -> i32 {
             .unwrap_or(0)
     })
 }
+
+/// 安全测试：验证 Android API Level 异常输入不会被错误识别为现代系统。
+///
+/// 预期行为：
+/// 合法且大于等于 29 的 API Level 才允许启用 NNAPI。
+/// 非法字符串、空字符串、负数和低版本必须采用保守策略。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测试：有效 API Level 应正确解析。
+    #[test]
+    fn test_android_api_level_parser_accepts_valid_values() {
+        assert_eq!(parse_android_api_level(b"28"), Some(28));
+        assert_eq!(parse_android_api_level(b"29"), Some(29));
+        assert_eq!(parse_android_api_level(b"35"), Some(35));
+
+        // 应允许系统属性值前后存在空白字符。
+        assert_eq!(parse_android_api_level(b"  29\n"), Some(29));
+    }
+
+    /// 测试：非法、空值和负数不能被误判为有效 API Level。
+    #[test]
+    fn test_android_api_level_parser_rejects_invalid_values() {
+        assert_eq!(parse_android_api_level(b""), None);
+        assert_eq!(parse_android_api_level(b"unknown"), None);
+        assert_eq!(parse_android_api_level(b"-1"), None);
+        assert_eq!(parse_android_api_level(b"0"), None);
+        assert_eq!(parse_android_api_level(b"abc29"), None);
+        assert_eq!(parse_android_api_level(b"29abc"), None);
+        assert_eq!(parse_android_api_level(b"999999999999"), None);
+        assert_eq!(parse_android_api_level(&[0xff, 0xfe]), None);
+    }
+
+    /// 测试：API Level 低于 29 时不满足 NNAPI 启用条件。
+    #[test]
+    fn test_android_api_level_nnapi_threshold() {
+        assert!(!matches!(
+            parse_android_api_level(b"28"),
+            Some(level) if level >= 29
+        ));
+
+        assert!(matches!(
+            parse_android_api_level(b"29"),
+            Some(level) if level >= 29
+        ));
+
+        // 未知版本必须保守处理，不能启用 NNAPI。
+        assert!(!matches!(
+            parse_android_api_level(b"unknown"),
+            Some(level) if level >= 29
+        ));
+    }
+}
