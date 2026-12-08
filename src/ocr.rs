@@ -437,7 +437,12 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
                     }
                 }
             }
-            Err(_) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("读取模型缓存文件元数据失败: {}", path.display())
+                });
+            }
         };
 
         if need_write {
