@@ -92,6 +92,27 @@ pub(crate) fn attach_platform_providers(builder: SessionBuilder) -> Result<Sessi
     })
 }
 
+/// 解析 Android 系统 API Level。
+///
+/// 只接受有效的正整数；空字符串、非法字符、负数和零均视为无效。
+/// 返回 None 表示无法确认系统 API Level。
+#[cfg(any(target_os = "android", test))]
+fn parse_android_api_level(raw: &[u8]) -> Option<i32> {
+    let value = std::str::from_utf8(raw).ok()?.trim();
+
+    if value.is_empty() {
+        return None;
+    }
+
+    let level = value.parse::<i32>().ok()?;
+
+    if level <= 0 {
+        return None;
+    }
+
+    Some(level)
+}
+
 /// 读取并缓存 Android 系统 API Level（`ro.build.version.sdk`）。
 ///
 /// # 特性
