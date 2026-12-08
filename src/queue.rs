@@ -182,38 +182,67 @@ impl InferenceQueue {
         Ok((id, cancel_token))
     }
 
+    /// 安全触发观察者进度回调，捕获外部回调内部发生的 Panic，防止击穿后台工作线程。
+    fn notify_progress_safely(
+        job: &mut QueuedJob,
+        stage: ProcessStage,
+        progress: f32,
+    ) -> std::result::Result<(), String> {
+        let id = job.id;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.observer.on_progress(id, stage, progress);
+        }))
+            .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
+    }
+
+    /// 安全触发观察者完成/终止回调，隔离 `on_finished` 内部的潜在 Panic。
+    fn notify_finished_safely(job: &mut QueuedJob, result: Result<String>) {
+        let id = job.id;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.observer.on_finished(id, result);
+        }));
+    }
+
     /// 在后台工作线程中按顺序执行单个推理任务的完整流水线。
     ///
     /// 执行流程：取消检查 -> 入队进度派发 -> 引擎预热 -> 文档曲面矫正 -> 二次取消检查 -> OCR 文字识别。
     fn execute_job(job: &mut QueuedJob) {
-        let id = job.id;
+        // 宏：统一派发进度阶段；若观察者内部 Panic，则立即终止任务并尝试通过 on_finished 通知失败
+        macro_rules! report_progress {
+            ($stage:expr, $progress:expr) => {
+                if let Err(msg) = Self::notify_progress_safely(job, $stage, $progress) {
+                    Self::notify_finished_safely(job, Err(anyhow!(msg)));
+                    return;
+                }
+            };
+        }
 
         // 阶段 0：出队后执行前检查是否已在排队期间被取消
         if job.cancel_token.is_cancelled() {
-            job.observer.on_progress(id, ProcessStage::Cancelled, 0.0);
-            job.observer.on_finished(id, Err(anyhow!("任务已取消")));
+            report_progress!(ProcessStage::Cancelled, 0.0);
+            Self::notify_finished_safely(job, Err(anyhow!("任务已取消")));
             return;
         }
 
         // 任务已成功入队并进入调度（进度 5%）
-        job.observer.on_progress(id, ProcessStage::Queued, 0.05);
+        report_progress!(ProcessStage::Queued, 0.05);
 
         // 阶段 1：预热推理引擎（进度 15%，稳态下命中无锁快路径零线程开销）
-        job.observer.on_progress(id, ProcessStage::WarmingUp, 0.15);
+        report_progress!(ProcessStage::WarmingUp, 0.15);
         if let Err(e) = crate::warmup() {
-            job.observer.on_finished(id, Err(e));
+            Self::notify_finished_safely(job, Err(e));
             return;
         }
 
         // 预热完成后检查取消状态，避免进入耗时的图像处理阶段
         if job.cancel_token.is_cancelled() {
-            job.observer.on_progress(id, ProcessStage::Cancelled, 0.15);
-            job.observer.on_finished(id, Err(anyhow!("任务已取消")));
+            report_progress!(ProcessStage::Cancelled, 0.15);
+            Self::notify_finished_safely(job, Err(anyhow!("任务已取消")));
             return;
         }
 
         // 阶段 2：文档曲面矫正与灰度增强（UVDoc，进度 35%）
-        job.observer.on_progress(id, ProcessStage::Rectifying, 0.35);
+        report_progress!(ProcessStage::Rectifying, 0.35);
         let bmp_bytes = match &job.input {
             ImageInput::Path(p) => doc::doc_main_from_path(p),
             ImageInput::Bytes(b) => doc::doc_main(b),
@@ -222,27 +251,27 @@ impl InferenceQueue {
         let bmp_bytes = match bmp_bytes {
             Ok(bytes) => bytes,
             Err(e) => {
-                job.observer.on_finished(id, Err(e));
+                Self::notify_finished_safely(job, Err(e));
                 return;
             }
         };
 
         // 阶段 2.5：高耗时 OCR 推理前的二次取消检查（进度 65%）
         if job.cancel_token.is_cancelled() {
-            job.observer.on_progress(id, ProcessStage::Cancelled, 0.65);
-            job.observer.on_finished(id, Err(anyhow!("任务已取消")));
+            report_progress!(ProcessStage::Cancelled, 0.65);
+            Self::notify_finished_safely(job, Err(anyhow!("任务已取消")));
             return;
         }
 
         // 阶段 3：文字检测与识别（PP-OCRv6，进度 70% -> 100%）
-        job.observer.on_progress(id, ProcessStage::Recognizing, 0.70);
+        report_progress!(ProcessStage::Recognizing, 0.70);
         match ocr::ocr_main(bmp_bytes) {
             Ok(json) => {
-                job.observer.on_progress(id, ProcessStage::Completed, 1.0);
-                job.observer.on_finished(id, Ok(json));
+                report_progress!(ProcessStage::Completed, 1.0);
+                Self::notify_finished_safely(job, Ok(json));
             }
             Err(e) => {
-                job.observer.on_finished(id, Err(e));
+                Self::notify_finished_safely(job, Err(e));
             }
         }
     }
