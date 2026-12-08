@@ -277,7 +277,6 @@ fn replace_file_atomically(
     destination: &std::path::Path,
 ) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use std::ptr;
     use std::thread;
     use std::time::Duration;
 
