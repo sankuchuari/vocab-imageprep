@@ -1025,7 +1025,7 @@ mod tests {
             return;
         };
 
-        let dir = std::path::PathBuf::from(dir);
+        let dir = PathBuf::from(dir);
 
         let Some(payload) = std::env::var_os("OCR_TEST_PAYLOAD") else {
             panic!("缺少 OCR_TEST_PAYLOAD");
