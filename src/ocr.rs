@@ -310,6 +310,13 @@ fn replace_file_atomically(
         .chain(std::iter::once(0))
         .collect();
 
+    // 同一进程内串行化 Windows 文件替换，避免多个线程同时替换同一目标文件。
+    static REPLACE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    let _replace_guard = REPLACE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     for attempt in 0..MAX_ATTEMPTS {
         let result = unsafe {
             MoveFileExW(
