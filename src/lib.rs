@@ -3,23 +3,22 @@
 #![doc(html_favicon_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png")]
 #![doc = include_str!("../README.md")]
 //!
-//! 集成基于 ONNX Runtime 的文档曲面矫正引擎（`DOC` / UVDoc）与基于 RTen 的轻量级文字识别引擎（`OCR` / PP-OCRv6），
+//! 集成基于 ONNX Runtime 的文档曲面矫正引擎（`doc` / UVDoc）与基于 RTen 的轻量级文字识别引擎（`ocr` / PP-OCRv6），
 //! 全链路采用内存零落盘流转，支持桌面端与移动端多平台并发推理。
 
-#[allow(non_snake_case)]
 pub mod doc;
-#[allow(non_snake_case)]
 pub mod ocr;
+pub mod platform;
 mod queue;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 pub use doc::{doc_main, doc_main_from_path};
 pub use ocr::{OcrResponse, TextBlock, ocr_main_structured, set_model_cache_dir};
-pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskObserver};
-use std::process::Command;
+pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskId, TaskObserver};
 
 /// 检查 `environment` 目录下跨平台 ONNX Runtime 原生动态库是否完整，
 /// 若检测到任意核心产物缺失，则自动调用对应平台的部署脚本完成下载与提取。
@@ -28,27 +27,24 @@ use std::process::Command;
 /// * 在类 Unix 平台（Linux / macOS）下，通过 `bash` 执行 `setup_ort_environment.sh`。
 ///
 /// # 参数
-///
 /// * `project_root` - 包含 `environment/` 目录及部署脚本的项目根目录路径。
 ///   若传入 `None`，默认使用编译期环境变量 `CARGO_MANIFEST_DIR`。
 ///
 /// # 错误
-///
 /// 在以下情况中将返回 [`std::io::Error`]：
 /// * 在 `project_root` 目录下未找到对应平台的部署脚本。
 /// * 子进程无法启动，或部署脚本以非零退出码终止。
 /// * 脚本执行完成后，目标动态库文件仍缺失。
 ///
 /// # 示例
-///
 /// ```no_run
 /// use std::path::Path;
 ///
 /// // 使用默认的 CARGO_MANIFEST_DIR 作为项目根目录
-/// ensure_ort_environment(None).expect("初始化 ONNX Runtime 环境失败");
+/// vocab_imageprep::ensure_ort_environment(None).expect("初始化 ONNX Runtime 环境失败");
 ///
 /// // 或显式指定工作区根目录
-/// ensure_ort_environment(Some(Path::new("/path/to/vocab-imageprep"))).unwrap();
+/// vocab_imageprep::ensure_ort_environment(Some(Path::new("/path/to/vocab-imageprep"))).unwrap();
 /// ```
 pub fn ensure_ort_environment(project_root: Option<&Path>) -> std::io::Result<()> {
     let root = project_root
@@ -130,11 +126,10 @@ pub fn ensure_ort_environment(project_root: Option<&Path>) -> std::io::Result<()
     Ok(())
 }
 
-
 /// 双引擎并发预热入口。
 ///
 /// # 描述
-/// 在下游应用启动阶段（如后台初始化线程）提前并行加载 `DOC`（ONNX Runtime）与 `OCR`（RustO / RTen）模型进全局单例缓存，
+/// 在下游应用启动阶段（如后台初始化线程）提前并行加载 `doc`（ONNX Runtime）与 `ocr`（RustO / RTen）模型进全局单例缓存，
 /// 消除首张图片推理的冷启动延迟。
 ///
 /// # 特性
@@ -168,21 +163,33 @@ pub fn warmup() -> Result<()> {
     })
 }
 
-/// `rlib` 文件路径结构化主入口（端到端文档矫正与 OCR 识别）。
+/// `rlib` 文件路径原生结构化主入口（端到端文档矫正与 OCR 识别）。
 ///
 /// # 描述
 /// 接收本地拍摄的图片文件路径，依次执行文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
 /// 直接返回结构化的 [`OcrResponse`]，免去 Rust 调用方二次反序列化 JSON 的开销。
+///
+/// # 参数
+/// * `image_path` - 输入图片文件的本地路径（支持 JPG / PNG / BMP 等常见格式）。
+///
+/// # 返回值
+/// 成功时返回包含识别耗时、全文与文本框坐标列表的 [`OcrResponse`]。
 pub fn process_image<P: AsRef<Path>>(image_path: P) -> Result<OcrResponse> {
     let processed_img_bytes = doc_main_from_path(image_path)?;
     ocr::ocr_main_structured(processed_img_bytes)
 }
 
-/// `rlib` 内存字节流结构化主入口（端到端文档矫正与 OCR 识别）。
+/// `rlib` 内存字节流原生结构化主入口（端到端文档矫正与 OCR 识别）。
 ///
 /// # 描述
 /// 直接接收内存中的原始图片字节流（如 JPG / PNG），完成文档矫正与预处理后送入 OCR，
 /// 直接返回结构化的 [`OcrResponse`]。
+///
+/// # 参数
+/// * `img_bytes` - 原始编码图像字节切片。
+///
+/// # 返回值
+/// 成功时返回包含识别耗时、全文与文本框坐标列表的 [`OcrResponse`]。
 pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
     let processed_img_bytes = doc::doc_main(img_bytes)?;
     ocr::ocr_main_structured(processed_img_bytes)
@@ -191,12 +198,11 @@ pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
 /// `rlib` 文件路径主入口（端到端文档矫正与 OCR 识别，返回 JSON 字符串）。
 ///
 /// # 描述
-/// 接收本地拍摄的图片文件路径，依次执行文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
-/// 最终输出结构化 JSON 字符串。
+/// 内部委托 [`process_image`] 完成端到端推理并将结果序列化为 JSON 字符串，
+/// 适合跨语言 FFI 胶水层、CLI 工具或无需直接操作 Rust 结构体的调用场景。
 ///
-/// # 特性
-/// 1. **零中间落盘**：预处理结果以单通道无压缩 BMP 字节流直接在内存中流转，不产生临时图片文件。
-/// 2. **适用场景**：适合桌面端 CLI 工具、跨语言 FFI 胶水层或本地文件批处理调用。
+/// # 参数
+/// * `image_path` - 输入图片文件的本地路径。
 pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
     let response = process_image(image_path)?;
     serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")
@@ -205,12 +211,10 @@ pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
 /// `rlib` 内存字节流主入口（端到端文档矫正与 OCR 识别，返回 JSON 字符串）。
 ///
 /// # 描述
-/// 直接接收内存中的原始图片字节流（如 JPG / PNG），完成文档矫正与预处理后送入 OCR，
-/// 返回结构化 JSON 字符串。
+/// 内部委托 [`process_bytes`] 完成全链路纯内存推理，并将结果序列化为 JSON 字符串。
 ///
-/// # 特性
-/// 1. **全链路纯内存操作**：从输入字节流到输出 JSON 全程无磁盘 I/O（除首次释放内置 OCR 模型文件外）。
-/// 2. **适用场景**：适合 Android / iOS 相机帧、相册字节流或网络接口上传的数据流直接调用。
+/// # 参数
+/// * `img_bytes` - 原始编码图像字节切片。
 pub fn process_bytes_to_json(img_bytes: &[u8]) -> Result<String> {
     let response = process_bytes(img_bytes)?;
     serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")
