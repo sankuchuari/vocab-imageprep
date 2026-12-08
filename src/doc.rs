@@ -500,7 +500,7 @@ fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
         .context("识别输入图片格式失败")?;
     reader.limits(limits);
 
-    Ok(reader
+    let decoded = reader
         .decode()
         .context("从内存解码输入图片失败（可能超出分辨率或内存安全上限）")?;
 
