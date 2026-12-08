@@ -28,7 +28,6 @@ use ort::{
 };
 use parking_lot::Mutex;
 
-
 /// 编译期静态嵌入的 UVDoc 文档矫正模型权重字节流
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
 
