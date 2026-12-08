@@ -343,7 +343,7 @@ fn write_model_atomically(
         }
 
         // rename 替换的是目录项本身，不会跟随目标符号链接。
-        if let Err(err) = fs::rename(&temp_path, &target_path) {
+        if let Err(err) = replace_file_atomically(&temp_path, &target_path) {
             let _ = fs::remove_file(&temp_path);
             return Err(err).with_context(|| {
                 format!("原子替换模型缓存文件失败: {}", target_path.display())
