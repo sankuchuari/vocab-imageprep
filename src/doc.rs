@@ -476,9 +476,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     let mut gray_img = match run_inference_to_gray(&mut guard, &input_name, &orig_img, opt_w, opt_h) {
         Ok(img) => img,
         Err(primary_err) => {
-            eprintln!(
-                "警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理"
-            );
+            eprintln!("警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理");
             // 失败后判断是否为竖图
             let is_portrait = orig_h > orig_w;
             // 若为竖图则用 imageops::rotate90(&orig_img) 旋成横图，否则直接转移 orig_img 所有权为 working
