@@ -955,6 +955,10 @@ mod tests {
         let short_data = vec![0.5_f32; 10];
         assert!(postprocess_to_gray(&short_data, 4, 4).is_err());
 
+        // 包含非法 NaN 浮点输出时返回 Err，防止污染下游 OCR
+        let nan_data = vec![f32::NAN; 12];
+        assert!(postprocess_to_gray(&nan_data, 2, 2).is_err());
+
         // 2x1 图像：第 0 像素纯黑 (0.0)，第 1 像素纯白 (1.0)
         // CHW 布局：[R0, R1, G0, G1, B0, B1]
         let chw_data = vec![0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
