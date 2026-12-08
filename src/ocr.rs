@@ -1019,7 +1019,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-
     #[test]
     fn cross_process_writer_worker() {
         // 没有环境变量时，这是普通测试运行，不执行写入任务。
