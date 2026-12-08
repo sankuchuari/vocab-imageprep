@@ -1,6 +1,6 @@
 [package]
 name = "vocab-imageprep"
-version = "3.1.0"
+version = "3.5.0"
 edition = "2024"
 description = "基于 UVDoc 与 PP-OCRv6 的跨平台文档矫正与 OCR 预处理引擎"
 repository = "[https://github.com/sankuchuari/vocab_imageprep](https://github.com/sankuchuari/vocab_imageprep)"
