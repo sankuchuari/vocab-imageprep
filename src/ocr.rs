@@ -1019,4 +1019,111 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    #[test]
+    fn cross_process_writer_worker() {
+        // 没有环境变量时，这是普通测试运行，不执行写入任务。
+        let Some(dir) = std::env::var_os("OCR_TEST_CACHE_DIR") else {
+            return;
+        };
+
+        let dir = std::path::PathBuf::from(dir);
+
+        let Some(payload) = std::env::var_os("OCR_TEST_PAYLOAD") else {
+            panic!("缺少 OCR_TEST_PAYLOAD");
+        };
+
+        let payload = payload.to_string_lossy().as_bytes().to_vec();
+
+        write_model_atomically(
+            &dir,
+            "shared_model.rten",
+            &payload,
+        )
+            .expect("子进程写入模型失败");
+    }
+
+    #[test]
+    fn test_model_cache_cross_process_concurrent_write() {
+        use std::process::{Command, Stdio};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_cross_process_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        fs::create_dir_all(&dir).unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+
+        let payloads: Vec<Vec<u8>> = (0..4)
+            .map(|i| {
+                format!(
+                    "model-data-from-process-{i}-{}",
+                    "X".repeat(1024 * 64)
+                )
+                    .into_bytes()
+            })
+            .collect();
+
+        let mut children = Vec::new();
+
+        for payload in &payloads {
+            let payload_string = String::from_utf8(payload.clone()).unwrap();
+
+            let child = Command::new(&exe)
+                .arg("--exact")
+                .arg("ocr::tests::cross_process_writer_worker")
+                .arg("--nocapture")
+                .env("OCR_TEST_CACHE_DIR", &dir)
+                .env("OCR_TEST_PAYLOAD", payload_string)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .expect("启动子进程失败");
+
+            children.push(child);
+        }
+
+        // 等待所有子进程结束
+        for mut child in children {
+            let status = child.wait().expect("等待子进程失败");
+
+            assert!(
+                status.success(),
+                "并发写入子进程异常退出: {status}"
+            );
+        }
+
+        let target = dir.join("shared_model.rten");
+
+        let final_data = fs::read(&target)
+            .expect("最终模型缓存文件不存在");
+
+        // 最终文件必须是某一个进程完整写入的内容，
+        // 不能是多个进程内容交错或截断后的数据。
+        assert!(
+            payloads.iter().any(|payload| payload == &final_data),
+            "最终缓存文件内容不完整或被并发写入破坏"
+        );
+
+        // 检查临时文件清理
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().to_string();
+
+            assert!(
+                !name.ends_with(".tmp"),
+                "并发写入后残留临时文件: {name}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
