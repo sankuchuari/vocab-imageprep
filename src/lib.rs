@@ -1,6 +1,10 @@
 //! 端到端文档图像矫正与 OCR 文字识别引擎入口（`rlib`）。
-#![doc(html_logo_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png")]
-#![doc(html_favicon_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png")]
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png"
+)]
+#![doc(
+    html_favicon_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png"
+)]
 #![doc = include_str!("../README.md")]
 //!
 //! 集成基于 ONNX Runtime 的文档曲面矫正引擎（`doc` / UVDoc）与基于 RTen 的轻量级文字识别引擎（`ocr` / PP-OCRv6），
@@ -118,7 +122,10 @@ pub fn ensure_ort_environment(project_root: Option<&Path>) -> std::io::Result<()
         if !full_path.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("部署脚本执行完毕，但仍缺少预期产物: {}", full_path.display()),
+                format!(
+                    "部署脚本执行完毕，但仍缺少预期产物: {}",
+                    full_path.display()
+                ),
             ));
         }
     }
