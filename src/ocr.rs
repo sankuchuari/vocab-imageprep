@@ -272,10 +272,8 @@ fn replace_file_atomically(
     std::fs::rename(source, destination)
 }
 #[cfg(windows)]
-fn replace_file_atomically(
-    source: &Path,
-    destination: &Path,
-) -> std::io::Result<()> {
+fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::thread;
     use std::time::Duration;
