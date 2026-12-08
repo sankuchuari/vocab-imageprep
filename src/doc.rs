@@ -633,6 +633,12 @@ fn postprocess_to_gray(
         data.len()
     );
 
+    // 抽样校验输出张量数值有限性，防止异常推理输出 NaN/Inf 静默退化为全黑图像污染下游 OCR
+    anyhow::ensure!(
+        data.iter().take(plane_size.min(1024)).all(|v| v.is_finite()),
+        "模型输出张量包含非法浮点值（NaN/Inf）"
+    );
+
     // gray_buf 仅分配 plane_size 字节的 u8 数组，直接存放最终单通道灰度像素数据
     let mut gray_buf = vec![0u8; plane_size];
 
