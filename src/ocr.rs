@@ -1032,7 +1032,11 @@ mod tests {
             .parse()
             .expect("无效的 payload ID");
 
-        let payload = payload.to_string_lossy().as_bytes().to_vec();
+        let payload = format!(
+            "model-data-from-process-{id}-{}",
+            "X".repeat(1024 * 64)
+        )
+            .into_bytes();
 
         write_model_atomically(
             &dir,
