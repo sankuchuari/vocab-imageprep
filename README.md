@@ -107,22 +107,39 @@ flowchart LR
 
 ```rust
 use anyhow::Result;
+use std::path::PathBuf;
 use vocab_imageprep::{process_bytes_to_json, process_image, warmup};
 
 fn main() -> Result<()> {
-    // 1. 并发预热双引擎（稳态下重复调用为无锁快路径）
-    warmup()?;
+  // 使用 Cargo 提供的项目根目录，避免 doctest 工作目录不同导致找不到图片。
+  let sample_image =
+          PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sample_vocab.jpg");
 
-    // 2. 方式 A：传入本地文件路径，直接获取结构化 OcrResponse（推荐 Rust 调用方使用）
-    let resp = process_image("sample_vocab.jpg")?;
-    println!("耗时: {} ms\n识别全文:\n{}", resp.elapsed_ms, resp.full_text);
+  anyhow::ensure!(
+        sample_image.is_file(),
+        "测试图片不存在: {}",
+        sample_image.display()
+    );
 
-    // 3. 方式 B：传入内存字节流，获取 JSON 字符串（适合 FFI / 跨语言接口）
-    let img_bytes = std::fs::read("sample_vocab.jpg")?;
-    let json_str = process_bytes_to_json(&img_bytes)?;
-    println!("JSON 结果: {json_str}");
+  // 1. 并发预热双引擎。
+  warmup()?;
 
-    Ok(())
+  // 2. 方式 A：传入本地文件路径，获取结构化 OcrResponse。
+  let resp = process_image(&sample_image)?;
+
+  println!(
+    "耗时: {} ms\n识别全文:\n{}",
+    resp.elapsed_ms,
+    resp.full_text
+  );
+
+  // 3. 方式 B：传入内存字节流，获取 JSON 字符串。
+  let img_bytes = std::fs::read(&sample_image)?;
+  let json_str = process_bytes_to_json(&img_bytes)?;
+
+  println!("JSON 结果: {json_str}");
+
+  Ok(())
 }
 ```
 
@@ -132,31 +149,62 @@ fn main() -> Result<()> {
 
 ```rust
 use anyhow::Result;
-use vocab_imageprep::{ImageInput, InferenceQueue, ProcessStage, TaskObserver};
+use std::path::PathBuf;
+use vocab_imageprep::{
+  ImageInput,
+  InferenceQueue,
+  ProcessStage,
+  TaskObserver,
+};
 
 struct MyObserver;
 
 impl TaskObserver for MyObserver {
-    fn on_progress(&mut self, task_id: u64, stage: ProcessStage, progress: f32) {
-        println!("[Task #{task_id}] 阶段: {stage:?} ({:.0}%)", progress * 100.0);
-    }
+  fn on_progress(
+    &mut self,
+    task_id: u64,
+    stage: ProcessStage,
+    progress: f32,
+  ) {
+    println!(
+      "[Task #{task_id}] 阶段: {stage:?} ({:.0}%)",
+      progress * 100.0
+    );
+  }
 
-    fn on_finished(&mut self, task_id: u64, result: Result<String>) {
-        match result {
-            Ok(json) => println!("[Task #{task_id}] 完成: {json}"),
-            Err(err) => eprintln!("[Task #{task_id}] 失败或已取消: {err:#}"),
-        }
+  fn on_finished(
+    &mut self,
+    task_id: u64,
+    result: Result<String>,
+  ) {
+    match result {
+      Ok(json) => println!("[Task #{task_id}] 完成: {json}"),
+      Err(err) => eprintln!("[Task #{task_id}] 失败: {err:#}"),
     }
+  }
 }
 
-fn submit_async(img_bytes: Vec<u8>) -> Result<()> {
-    let (task_id, cancel_token) = InferenceQueue::global()
-        .submit(ImageInput::Bytes(img_bytes), MyObserver)?;
+fn main() -> Result<()> {
+  let sample_image =
+          PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sample_vocab.jpg");
 
-    // 如需取消任务：
-    // cancel_token.cancel();
-    let _ = (task_id, cancel_token);
-    Ok(())
+  anyhow::ensure!(
+        sample_image.is_file(),
+        "测试图片不存在: {}",
+        sample_image.display()
+    );
+
+  let img_bytes = std::fs::read(sample_image)?;
+
+  let (_task_id, _cancel_token) =
+          InferenceQueue::global().submit(
+            ImageInput::Bytes(img_bytes),
+            MyObserver,
+          )?;
+
+  // 实际应用中应由 UI 或任务管理器维持程序生命周期，
+  // 等待 observer 收到完成回调后再退出。
+  Ok(())
 }
 ```
 
