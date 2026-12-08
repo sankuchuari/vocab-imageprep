@@ -54,6 +54,8 @@ const MAX_INPUT_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DECODE_DIMENSION: u32 = 8192;
 /// 解码阶段允许的最大像素缓冲区分配上限（256 MB）
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
+/// 解码阶段允许的最大总像素数上限（3200 万像素，形成体积与像素双阈值纵深防御）
+const MAX_DECODE_TOTAL_PIXELS: u64 = 32_000_000;
 
 /// 全局单例缓存：ONNX Runtime Environment（单进程严格只允许构建一次）
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
