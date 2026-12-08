@@ -417,9 +417,17 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
 
         let need_write = match fs::symlink_metadata(&path) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    anyhow::bail!("模型缓存文件存在异常符号链接: {}", path.display());
-                }
+                anyhow::ensure!(
+                !meta.file_type().is_symlink(),
+                "模型缓存文件是符号链接: {}",
+                path.display()
+            );
+                anyhow::ensure!(
+                meta.is_file(),
+                "模型缓存文件不是普通文件: {}",
+                path.display()
+            );
+
                 if meta.len() != data.len() as u64 {
                     true
                 } else {
