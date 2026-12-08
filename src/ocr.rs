@@ -962,7 +962,7 @@ mod tests {
             PathBuf::from("/tmp/vocab_imageprep_models_v3.1.0_u1001")
         );
     }
-    
+
     #[test]
     fn test_model_cache_atomic_replace_existing_file() {
         let dir = std::env::temp_dir().join(format!(
