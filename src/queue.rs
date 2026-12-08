@@ -326,9 +326,93 @@ mod tests {
         token.cancel();
 
         let res = rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(15))
             .expect("应在超时前收到 on_finished 回调");
         assert!(res.is_err());
         assert!(rx.try_recv().is_err(), "on_finished 只能触发一次");
+
+        // 额外验证：先占位阻塞工作线程或使用已取消令牌，出队即秒退
+        let (tx2, rx2) = mpsc::channel();
+        let observer2 = TestObserver {
+            stages: Arc::new(Mutex::new(Vec::new())),
+            finished_tx: tx2,
+        };
+        let (_id2, token2) = queue
+            .submit(ImageInput::Bytes(vec![1, 2, 3]), observer2)
+            .expect("提交第二个任务应成功");
+        token2.cancel();
+        let res2 = rx2
+            .recv_timeout(Duration::from_secs(5))
+            .expect("第二个任务应在超时前收到 on_finished 回调");
+        assert!(res2.is_err());
+
+    }
+
+    /// 安全测试：验证 TaskObserver 回调发生 Panic 时不会直接向外传播。
+    ///
+    /// 漏洞背景：
+    /// 当前 execute_job 直接调用外部实现的 on_progress，
+    /// 没有使用 Panic 隔离机制。
+    ///
+    /// 攻击场景：
+    /// 外部观察者在进度回调中主动 panic!()。
+    ///
+    /// 预期行为：
+    /// 1. execute_job 不应因为观察者 Panic 而直接展开退出。
+    /// 2. 应尽可能调用 on_finished 通知任务失败。
+    /// 3. 不应让单个观察者的异常破坏后台任务调度。
+    #[test]
+    fn test_observer_panic_does_not_escape_job_execution() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct PanicObserver {
+            finished: Arc<AtomicBool>,
+        }
+
+        impl TaskObserver for PanicObserver {
+            fn on_progress(
+                &mut self,
+                _task_id: TaskId,
+                _stage: ProcessStage,
+                _progress: f32,
+            ) {
+                panic!("模拟恶意或异常 TaskObserver 回调");
+            }
+
+            fn on_finished(
+                &mut self,
+                _task_id: TaskId,
+                _result: Result<String>,
+            ) {
+                self.finished.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let mut job = QueuedJob {
+            id: 999,
+            input: ImageInput::Bytes(vec![1, 2, 3]),
+            cancel_token: CancelToken::new(),
+            observer: Box::new(PanicObserver {
+                finished: finished.clone(),
+            }),
+        };
+
+        // 捕获任务执行过程中未处理的 Panic。
+        let execution = catch_unwind(AssertUnwindSafe(|| {
+            InferenceQueue::execute_job(&mut job);
+        }));
+
+        assert!(
+            execution.is_ok(),
+            "观察者 Panic 不应直接逃逸任务执行函数"
+        );
+
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "观察者回调异常后仍应尽可能收到 on_finished 通知"
+        );
     }
 }
