@@ -122,7 +122,9 @@ fn parse_android_api_level(raw: &[u8]) -> Option<i32> {
 /// 若属性读取或解析失败，返回 0，确保未知版本不会启用 NNAPI。
 #[cfg(target_os = "android")]
 fn android_api_level() -> i32 {
-    static API_LEVEL: OnceLock<i32> = OnceLock::new();
+    static API_LEVEL: std::sync::OnceLock<i32> =
+        std::sync::OnceLock::new();
+
     *API_LEVEL.get_or_init(|| {
         std::process::Command::new("getprop")
             .arg("ro.build.version.sdk")
