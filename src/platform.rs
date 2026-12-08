@@ -130,8 +130,9 @@ fn android_api_level() -> i32 {
             .arg("ro.build.version.sdk")
             .output()
             .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .unwrap_or(29)
+            .and_then(|output| {
+                parse_android_api_level(&output.stdout)
+            })
+            .unwrap_or(0)
     })
 }
