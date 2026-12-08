@@ -524,4 +524,202 @@ mod tests {
         assert_eq!(parsed["blocks"][0]["text"], "hello");
         assert_eq!(parsed["blocks"][0]["box_points"][1][0], 10.0);
     }
+
+    /// 安全测试：验证 OCR 公开入口拒绝超大输入。
+    ///
+    /// 漏洞背景：
+    /// ocr_main_structured 接受外部 Vec<u8>，
+    /// 当前没有独立的输入体积限制。
+    ///
+    /// 预期行为：
+    /// 超过 MAX_OCR_INPUT_BYTES 的数据必须立即返回错误，
+    /// 不应该触发 OCR 模型初始化或推理。
+    #[test]
+    fn test_ocr_main_rejects_oversized_input() {
+        let oversized = vec![0u8; MAX_OCR_INPUT_BYTES + 1];
+
+        let result = ocr_main_structured(oversized);
+
+        assert!(
+            result.is_err(),
+            "OCR 必须拒绝超过输入大小限制的数据"
+        );
+
+        let error = result.unwrap_err().to_string();
+
+        assert!(
+            error.contains("OCR 输入图像过大"),
+            "应该返回输入体积超限错误，实际错误: {}",
+            error
+        );
+    }
+
+    /// 测试：缓存目标是符号链接时，必须拒绝写入，且不能修改链接指向的文件。
+    #[cfg(unix)]
+    #[test]
+    fn test_model_cache_rejects_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_symlink_target_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let outside_file = dir.join("outside.txt");
+        let target_link = dir.join("model.rten");
+
+        fs::write(&outside_file, b"original").unwrap();
+        symlink(&outside_file, &target_link).unwrap();
+
+        let result = write_model_atomically(&dir, "model.rten", b"malicious");
+
+        assert!(result.is_err(), "目标是符号链接时必须拒绝写入");
+        assert_eq!(
+            fs::read(&outside_file).unwrap(),
+            b"original",
+            "符号链接指向的文件不能被修改"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 测试：临时文件路径已被符号链接占用时，create_new 必须失败，
+    /// 并且不能覆盖或修改符号链接指向的文件。
+    #[cfg(unix)]
+    #[test]
+    fn test_model_cache_rejects_symlink_temp_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_symlink_temp_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let outside_file = dir.join("outside.txt");
+        let temp_link = dir.join("model.rten.test.tmp");
+
+        fs::write(&outside_file, b"original").unwrap();
+        symlink(&outside_file, &temp_link).unwrap();
+
+        let result = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_link);
+
+        assert!(
+            result.is_err(),
+            "create_new 不应打开已经存在的临时符号链接"
+        );
+        assert_eq!(
+            fs::read(&outside_file).unwrap(),
+            b"original",
+            "临时符号链接指向的文件不能被修改"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 测试：多个线程同时写入同一个模型缓存文件时，
+    /// 最终文件必须完整且内容必须等于某个完整写入版本。
+    #[test]
+    fn test_model_cache_concurrent_atomic_write() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_concurrent_write_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let dir = Arc::new(dir);
+        let mut handles = Vec::new();
+
+        for i in 0..8u8 {
+            let dir = Arc::clone(&dir);
+            handles.push(thread::spawn(move || {
+                let content = vec![i; 1024 * 64];
+                write_model_atomically(&dir, "model.rten", &content)
+                    .expect("并发原子写入应成功");
+                content
+            }));
+        }
+
+        let expected_contents: Vec<Vec<u8>> = handles
+            .into_iter()
+            .map(|h| h.join().expect("写入线程不能 panic"))
+            .collect();
+
+        let actual = fs::read(dir.join("model.rten")).unwrap();
+
+        assert!(
+            expected_contents.contains(&actual),
+            "最终文件必须是某个线程写入的完整内容，不能出现交错或部分写入"
+        );
+
+        // 临时文件应在成功写入后被 rename 消耗，不应残留。
+        let leftovers: Vec<_> = fs::read_dir(&*dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry.file_name().to_string_lossy().ends_with(".tmp")
+            })
+            .collect();
+
+        assert!(leftovers.is_empty(), "不应残留临时文件");
+
+        let _ = fs::remove_dir_all(&*dir);
+    }
+
+    /// 测试：目标路径是目录等非普通文件时，必须拒绝写入。
+    #[test]
+    fn test_model_cache_rejects_non_regular_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_non_regular_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let target_dir = dir.join("model.rten");
+        fs::create_dir(&target_dir).unwrap();
+
+        let result = write_model_atomically(&dir, "model.rten", b"model data");
+
+        assert!(result.is_err(), "目标为目录时必须拒绝写入");
+        assert!(target_dir.is_dir(), "原目录不能被替换");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 测试：Unix 下新建的模型缓存文件权限应为 0600。
+    #[cfg(unix)]
+    #[test]
+    fn test_model_cache_permissions_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_private_permissions_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let path = write_model_atomically(&dir, "model.rten", b"private model")
+            .expect("模型写入应成功");
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+
+        assert_eq!(
+            mode, 0o600,
+            "模型缓存文件权限应为 0600，不能被其他用户读取"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
