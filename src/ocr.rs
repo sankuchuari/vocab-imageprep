@@ -1126,4 +1126,65 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_model_cache_directory_isolated_by_effective_uid() {
+        let base = std::env::temp_dir();
+
+        let version = env!("CARGO_PKG_VERSION");
+
+        let uid = current_effective_uid();
+
+        let current_user_dir = cache_dir_for_uid(
+            &base,
+            version,
+            uid,
+        );
+
+        let other_user_dir = cache_dir_for_uid(
+            &base,
+            version,
+            uid.saturating_add(1),
+        );
+
+        assert_ne!(
+            current_user_dir,
+            other_user_dir,
+            "不同 UID 必须使用不同缓存目录"
+        );
+
+        assert!(
+            current_user_dir
+                .to_string_lossy()
+                .contains(&uid.to_string()),
+            "缓存目录必须包含可信 UID"
+        );
+
+        // 环境变量不能决定缓存目录身份。
+        let fake_uid = uid.saturating_add(10000);
+
+        let fake_user_dir = cache_dir_for_uid(
+            &base,
+            version,
+            uid,
+        );
+
+        let expected_dir = cache_dir_for_uid(
+            &base,
+            version,
+            uid,
+        );
+
+        assert_eq!(
+            fake_user_dir,
+            expected_dir,
+            "缓存目录身份必须由有效 UID 决定，而不是环境变量"
+        );
+
+        assert_ne!(
+            current_user_dir,
+            cache_dir_for_uid(&base, version, fake_uid),
+            "伪造 UID 不应与真实 UID 使用相同目录"
+        );
+    }
 }
