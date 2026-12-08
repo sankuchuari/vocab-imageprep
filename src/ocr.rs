@@ -323,7 +323,7 @@ fn write_model_atomically(
             options.mode(0o600);
         }
 
-        let mut file = match options.open(&temp_path) {
+        let mut file = match create_model_temp_file(&temp_path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 last_error = Some(err);
