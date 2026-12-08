@@ -250,6 +250,110 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// 原子写入模型缓存文件。
+///
+/// 安全约束：
+/// 1. 目标文件若为符号链接或非普通文件，直接拒绝。
+/// 2. 临时文件使用 create_new，禁止跟随或覆盖已有文件。
+/// 3. 写入完成并 sync_all 后，通过 rename 原子替换目标文件。
+/// 4. 临时文件名包含 PID 和递增序号，避免同进程并发写入冲突。
+fn write_model_atomically(
+    cache_dir: &Path,
+    name: &str,
+    data: &[u8],
+) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let target_path = cache_dir.join(name);
+
+    // 不允许目标路径是符号链接或其他特殊文件。
+    match fs::symlink_metadata(&target_path) {
+        Ok(meta) => {
+            anyhow::ensure!(
+                !meta.file_type().is_symlink(),
+                "拒绝写入符号链接目标文件: {}",
+                target_path.display()
+            );
+            anyhow::ensure!(
+                meta.is_file(),
+                "模型缓存目标不是普通文件: {}",
+                target_path.display()
+            );
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("读取模型缓存目标元数据失败: {}", target_path.display())
+            });
+        }
+    }
+
+    let mut last_error = None;
+
+    // create_new 保证临时文件已存在时不会打开它，更不会跟随符号链接。
+    for _ in 0..32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = cache_dir.join(format!(
+            ".{name}.{}.{}.tmp",
+            std::process::id(),
+            seq
+        ));
+
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+
+        let mut file = match options.open(&temp_path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(err);
+                continue;
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("创建临时模型文件失败: {}", temp_path.display())
+                });
+            }
+        };
+
+        let write_result = (|| -> std::io::Result<()> {
+            file.write_all(data)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+
+        drop(file);
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(err).with_context(|| {
+                format!("写入临时模型文件失败: {}", temp_path.display())
+            });
+        }
+
+        // rename 替换的是目录项本身，不会跟随目标符号链接。
+        if let Err(err) = fs::rename(&temp_path, &target_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(err).with_context(|| {
+                format!("原子替换模型缓存文件失败: {}", target_path.display())
+            });
+        }
+
+        return Ok(target_path);
+    }
+
+    Err(last_error
+        .unwrap_or_else(|| std::io::Error::other("临时文件重试次数耗尽")))
+        .context("无法创建唯一的模型临时文件")
+}
+
 /// 内置 OCR 模型文件按需释放与版本隔离缓存。
 ///
 /// # 作用
