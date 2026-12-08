@@ -8,16 +8,22 @@
 use anyhow::{Result, anyhow};
 use ort::{ep::ExecutionProviderDispatch, session::builder::SessionBuilder};
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "ios"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 use ort::ep::CoreML;
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use ort::ep::{CUDA, DirectML};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use ort::ep::{CUDA, ROCm};
 
-#[cfg(target_os = "android")]
+#[cfg(all(
+    target_os = "android",
+    any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")
+))]
 use ort::ep::{NNAPI, XNNPACK};
 
 /// 返回当前目标平台与架构默认尝试挂载的硬件加速执行提供者（EP）列表。
