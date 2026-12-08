@@ -909,4 +909,58 @@ mod tests {
         let oversized = vec![0u8; MAX_INPUT_IMAGE_BYTES + 1];
         assert!(decode_image_safely(&oversized).is_err());
     }
+
+    /// 安全测试：验证文件路径入口能够在读取完整文件之前拒绝超大文件。
+    ///
+    /// 漏洞背景：
+    /// 当前 doc_main_from_path 使用 fs::read() 一次性读取整个文件，
+    /// 导致 MAX_INPUT_IMAGE_BYTES 的限制无法保护文件读取阶段。
+    ///
+    /// 预期行为：
+    /// 超过 MAX_INPUT_IMAGE_BYTES 的文件应当立即返回错误，
+    /// 不应进入 ONNX Runtime 初始化和图像推理流程。
+    #[test]
+    fn test_doc_main_from_path_rejects_oversized_file_before_reading() {
+        use std::fs::OpenOptions;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        let path = std::env::temp_dir().join(format!(
+            "uvdoc_oversized_{}_{}.bin",
+            std::process::id(),
+            unique
+        ));
+
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("创建测试文件失败");
+
+        file.set_len((MAX_INPUT_IMAGE_BYTES + 1) as u64)
+            .expect("创建超大稀疏文件失败");
+
+        drop(file);
+
+        let result = doc_main_from_path(&path);
+
+        let _ = std::fs::remove_file(&path);
+
+        assert!(
+            result.is_err(),
+            "超大文件必须在读取阶段被拒绝"
+        );
+
+        let error = result.unwrap_err().to_string();
+
+        assert!(
+            error.contains("文件体积过大"),
+            "应该返回文件体积超限错误，实际错误: {}",
+            error
+        );
+    }
 }
