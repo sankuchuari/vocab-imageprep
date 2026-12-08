@@ -1021,14 +1021,13 @@ mod tests {
         );
     }
 
-
     #[test]
     fn test_read_bounded_accepts_input_at_limit() {
         use std::io::Cursor;
 
         let input = vec![7u8; 1024];
-        let result = read_bounded(Cursor::new(input.clone()), 1024)
-            .expect("恰好达到上限的输入应被接受");
+        let result =
+            read_bounded(Cursor::new(input.clone()), 1024).expect("恰好达到上限的输入应被接受");
 
         assert_eq!(result, input);
     }
