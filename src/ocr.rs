@@ -264,52 +264,88 @@ fn create_model_temp_file(path: &Path) -> std::io::Result<fs::File> {
 }
 
 /// 跨平台原子替换目标文件（Windows 下使用 `MOVEFILE_REPLACE_EXISTING` 覆盖已存在目标）。
-fn replace_file_atomically(temp_path: &Path, target_path: &Path) -> std::io::Result<()> {
-    #[cfg(not(windows))]
-    {
-        fs::rename(temp_path, target_path)
+#[cfg(unix)]
+fn replace_file_atomically(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    std::fs::rename(source, destination)
+}
+#[cfg(windows)]
+fn replace_file_atomically(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use std::thread;
+    use std::time::Duration;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+
+    const MAX_ATTEMPTS: usize = 8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lpExistingFileName: *const u16,
+            lpNewFileName: *const u16,
+            dwFlags: u32,
+        ) -> i32;
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
+    let source_wide: Vec<u16> = source
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
 
-        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let destination_wide: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
 
-        unsafe extern "system" {
-            fn MoveFileExW(
-                lp_existing_file_name: *const u16,
-                lp_new_file_name: *const u16,
-                dw_flags: u32,
-            ) -> i32;
-        }
-
-        let src_wide: Vec<u16> = temp_path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let dst_wide: Vec<u16> = target_path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-
-        // SAFETY: src_wide 与 dst_wide 均为以 NUL 结尾的有效 UTF-16 宽字符串指针。
-        let ok = unsafe {
+    for attempt in 0..MAX_ATTEMPTS {
+        let result = unsafe {
             MoveFileExW(
-                src_wide.as_ptr(),
-                dst_wide.as_ptr(),
+                source_wide.as_ptr(),
+                destination_wide.as_ptr(),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
             )
         };
-        if ok != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+
+        if result != 0 {
+            return Ok(());
         }
+
+        let error = std::io::Error::last_os_error();
+
+        let is_retryable = matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED)
+                | Some(ERROR_SHARING_VIOLATION)
+                | Some(ERROR_LOCK_VIOLATION)
+        );
+
+        if !is_retryable || attempt + 1 == MAX_ATTEMPTS {
+            return Err(error);
+        }
+
+        // 逐步增加等待时间：10ms、20ms、30ms……
+        thread::sleep(Duration::from_millis(10 * (attempt as u64 + 1)));
     }
+
+    // 正常情况下不会执行到这里。
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Other,
+        "原子替换模型缓存文件失败：重试次数已耗尽",
+    ))
 }
 
 
