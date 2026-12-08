@@ -475,7 +475,8 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
 
     // 执行推理并直接输出单通道灰度图（零拷贝消费输出张量切片，失败时记录原因并降级至 712x488）
-    let mut gray_img = match run_inference_to_gray(&mut guard, &input_name, &orig_img, opt_w, opt_h) {
+    let mut gray_img = match run_inference_to_gray(&mut guard, &input_name, &orig_img, opt_w, opt_h)
+    {
         Ok(img) => img,
         Err(primary_err) => {
             eprintln!("警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理");
@@ -877,7 +878,11 @@ mod tests {
         // 构造 1000x1000 = 1.0 MP 测试图（4x4 网格亦可被抗混叠质数错位采样命中）
         let mut sharp_img = RgbImage::new(1000, 1000);
         for (x, y, pixel) in sharp_img.enumerate_pixels_mut() {
-            let v = if ((x / 4) + (y / 4)) % 2 == 0 { 240 } else { 10 };
+            let v = if ((x / 4) + (y / 4)) % 2 == 0 {
+                240
+            } else {
+                10
+            };
             *pixel = Rgb([v, v, v]);
         }
 
