@@ -1129,63 +1129,57 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn test_model_cache_directory_isolated_by_effective_uid() {
-        let base = std::env::temp_dir();
+    fn test_model_cache_directory_uses_effective_uid_and_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
 
-        let version = env!("CARGO_PKG_VERSION");
+        let root = std::env::temp_dir().join(format!(
+            "ocr_uid_security_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        fs::create_dir_all(&root).unwrap();
 
         let uid = current_effective_uid();
 
-        let current_user_dir = cache_dir_for_uid(
-            &base,
-            version,
-            uid,
-        );
-
-        let other_user_dir = cache_dir_for_uid(
-            &base,
-            version,
-            uid.saturating_add(1),
-        );
-
-        assert_ne!(
-            current_user_dir,
-            other_user_dir,
-            "不同 UID 必须使用不同缓存目录"
-        );
-
-        assert!(
-            current_user_dir
-                .to_string_lossy()
-                .contains(&uid.to_string()),
-            "缓存目录必须包含可信 UID"
-        );
-
-        // 环境变量不能决定缓存目录身份。
-        let fake_uid = uid.saturating_add(10000);
-
-        let fake_user_dir = cache_dir_for_uid(
-            &base,
-            version,
-            uid,
-        );
+        let (det, rec, dict) = extract_embedded_models_to(&root)
+            .expect("模型释放应成功");
 
         let expected_dir = cache_dir_for_uid(
-            &base,
-            version,
+            &root,
+            env!("CARGO_PKG_VERSION"),
             uid,
         );
 
+        let actual_dir = det.parent().unwrap();
+
+        // 验证实际释放路径使用有效 UID
         assert_eq!(
-            fake_user_dir,
-            expected_dir,
-            "缓存目录身份必须由有效 UID 决定，而不是环境变量"
+            actual_dir,
+            expected_dir.as_path(),
+            "缓存目录必须使用系统有效 UID"
         );
 
-        assert_ne!(
-            current_user_dir,
-            cache_dir_for_uid(&base, version, fake_uid),
-            "伪造 UID 不应与真实 UID 使用相同目录"
+        // 验证三个模型都在同一隔离目录
+        assert_eq!(rec.parent().unwrap(), actual_dir);
+        assert_eq!(dict.parent().unwrap(), actual_dir);
+
+        // 验证缓存目录权限为 0700
+        let mode = fs::metadata(actual_dir)
+            .unwrap()
+            .permissions()
+            .mode() & 0o777;
+
+        assert_eq!(
+            mode,
+            0o700,
+            "缓存目录权限必须为 0700，实际为 {:o}",
+            mode
         );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
