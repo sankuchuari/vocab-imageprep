@@ -965,10 +965,7 @@ mod tests {
 
         let _ = fs::remove_file(&path);
 
-        assert!(
-            result.is_err(),
-            "超大文件必须在读取阶段被拒绝"
-        );
+        assert!(result.is_err(), "超大文件必须在读取阶段被拒绝");
 
         let error = result.unwrap_err().to_string();
 
