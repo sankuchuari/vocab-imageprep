@@ -212,9 +212,6 @@ pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
 /// 1. **全链路纯内存操作**：从输入字节流到输出 JSON 全程无磁盘 I/O（除首次释放内置 OCR 模型文件外）。
 /// 2. **适用场景**：适合 Android / iOS 相机帧、相册字节流或网络接口上传的数据流直接调用。
 pub fn process_bytes_to_json(img_bytes: &[u8]) -> Result<String> {
-    // 1. 执行文档矫正与单通道灰度增强，输出无压缩 BMP 字节流
-    let processed_img_bytes = doc::doc_main(img_bytes)?;
-
-    // 2. 送入 OCR 引擎识别并返回序列化 JSON 结果
-    ocr::ocr_main(processed_img_bytes)
+    let response = process_bytes(img_bytes)?;
+    serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")
 }
