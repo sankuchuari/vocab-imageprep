@@ -131,7 +131,10 @@ fn android_api_level() -> i32 {
             .output()
             .ok()
             .and_then(|output| {
-                parse_android_api_level(&output.stdout)
+                parse_android_api_level_output(
+                    output.status.success(),
+                    &output.stdout,
+                )
             })
             .unwrap_or(0)
     })
