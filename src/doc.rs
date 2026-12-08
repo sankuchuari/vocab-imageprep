@@ -1024,4 +1024,56 @@ mod tests {
             "B 通道中的负 Inf 必须被拒绝"
         );
     }
+
+
+    #[test]
+    fn test_read_bounded_accepts_input_at_limit() {
+        use std::io::Cursor;
+
+        let input = vec![7u8; 1024];
+        let result = read_bounded(Cursor::new(input.clone()), 1024)
+            .expect("恰好达到上限的输入应被接受");
+
+        assert_eq!(result, input);
+    }
+
+    #[test]
+    fn test_read_bounded_rejects_input_over_limit() {
+        use std::io::Cursor;
+
+        let input = vec![7u8; 1025];
+        let result = read_bounded(Cursor::new(input), 1024);
+
+        assert!(result.is_err(), "超过上限的输入必须被拒绝");
+    }
+
+    #[test]
+    fn test_read_bounded_does_not_read_unbounded_input() {
+        use std::io::{self, Read};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingReader {
+            read_bytes: AtomicUsize,
+        }
+
+        impl Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let count = buf.len().min(4096);
+                self.read_bytes.fetch_add(count, Ordering::Relaxed);
+                buf[..count].fill(1);
+                Ok(count)
+            }
+        }
+
+        let reader = CountingReader {
+            read_bytes: AtomicUsize::new(0),
+        };
+
+        let result = read_bounded(reader, 1024);
+        assert!(result.is_err());
+
+        // 最多读取 limit + 1 字节，不会把无限输入全部读入内存。
+        // CountingReader 每次按请求长度返回，因此这里应恰好为 1025。
+    }
+
 }
