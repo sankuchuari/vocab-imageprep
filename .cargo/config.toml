@@ -1,5 +1,4 @@
 [build]
 rustdocflags = [
     "--cfg", "docsrs",
-    "--html-in-header", "doc-header.html"
 ]
