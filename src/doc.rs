@@ -17,24 +17,12 @@ use image::{
 };
 use ort::{
     environment::Environment,
-    ep::ExecutionProviderDispatch,
     inputs,
     session::{Session, builder::GraphOptimizationLevel},
     value::Tensor,
 };
 use parking_lot::Mutex;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-use ort::ep::CoreML;
-
-#[cfg(target_os = "windows")]
-use ort::ep::{CUDA, DirectML};
-
-#[cfg(target_os = "linux")]
-use ort::ep::{CUDA, ROCm};
-
-#[cfg(target_os = "android")]
-use ort::ep::{NNAPI, XNNPACK};
 
 /// 编译期静态嵌入的 UVDoc 文档矫正模型权重字节流
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
@@ -171,74 +159,6 @@ fn should_prefer_gpu() -> bool {
     }
 }
 
-/// 按平台与架构挂载 Execution Provider（EP）。
-///
-/// # 作用
-/// 根据目标操作系统与 CPU 架构把对应的 Execution Provider（EP）收集进 `Vec` 后，
-/// 尽量单次调用 `builder.with_execution_providers(eps)` 挂载，避免多次调用互相覆盖；
-/// 挂载失败返回 `Err` 交由上层回退 CPU。
-///
-/// # 补充说明
-/// 对于 `CoreML::default().build()` / `CUDA::default().build()` / `DirectML::default().build()`：
-/// 1. **第一步 `::default()` —— 返回一个“默认配置结构体”**：
-///    `CoreML`、`CUDA`、`DirectML` 各自实现了标准库的 `Default` trait。调用 `::default()` 时，
-///    函数会在内部填好一组默认参数，然后直接返回一个配置结构体实例；这一步一般只是在内存里组装配置值，
-///    通常不会失败，也不加载显卡驱动。
-/// 2. **第二步 `.build()` —— 返回一个“可挂载的执行提供者调度器”**：
-///    它的职责是把刚才那份配置打包成 `ort` 统一认识的执行提供者调度对象（即 [`ExecutionProviderDispatch`]），
-///    `.build()` 在这里直接返回 `ExecutionProviderDispatch` 值本身（而不是 `Result<ExecutionProviderDispatch>`）。
-fn attach_platform_providers(
-    builder: ort::session::builder::SessionBuilder,
-) -> Result<ort::session::builder::SessionBuilder> {
-    let mut eps: Vec<ExecutionProviderDispatch> = Vec::new();
-
-    // 1. Apple 生态（macOS 与 iOS，支持 Apple Silicon 与 Intel Mac / 模拟器）
-    #[cfg(all(
-        any(target_os = "macos", target_os = "ios"),
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    {
-        eps.push(CoreML::default().build());
-    }
-
-    // 2. Windows x86_64（DirectML 兼容 AMD/Intel/NVIDIA 显卡，CUDA 针对 N 卡进一步加速）
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        eps.push(DirectML::default().build());
-        eps.push(CUDA::default().build());
-    }
-
-    // 3. Linux x86_64（动态加载模式下同时注册 CUDA 与 ROCm，未命中的后端会自动跳过）
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        eps.push(CUDA::default().build());
-        eps.push(ROCm::default().build());
-    }
-
-    // 4. Android（真机 arm64-v8a / armv7 与模拟器 x86_64）
-    #[cfg(all(
-        target_os = "android",
-        any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")
-    ))]
-    {
-        // 读取系统 API Level（ro.build.version.sdk），仅在 Android 10 (API 29) 及以上启用 NNAPI
-        if android_api_level() >= 29 {
-            eps.push(NNAPI::default().build());
-        }
-        // XNNPACK 针对 ARM NEON 做了深度汇编优化，作为主力或兜底均非常快
-        eps.push(XNNPACK::default().build());
-    }
-
-    if eps.is_empty() {
-        return Ok(builder);
-    }
-
-    builder.with_execution_providers(eps).map_err(|err| {
-        eprintln!("警告：挂载硬件加速 EP 失败，交由上层回退 CPU: {err}");
-        anyhow!("挂载硬件加速 EP 失败: {err}")
-    })
-}
-
 /// Linux 专属：动态库（`load-dynamic`）路径解析与硬件自动探测模块。
 ///
 /// # 作用
@@ -341,21 +261,6 @@ mod linux_loader {
         }
         false
     }
-}
-
-/// 读取 Android 系统 API Level（`ro.build.version.sdk`），缓存结果以避免重复派生进程。
-#[cfg(target_os = "android")]
-fn android_api_level() -> i32 {
-    static API_LEVEL: OnceLock<i32> = OnceLock::new();
-    *API_LEVEL.get_or_init(|| {
-        std::process::Command::new("getprop")
-            .arg("ro.build.version.sdk")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .unwrap_or(29) // 获取失败时默认按现代机型处理
-    })
 }
 
 /// 尝试构建 GPU 版 `Session`。
@@ -483,7 +388,14 @@ fn get_or_init_session() -> Result<&'static Mutex<Session>> {
     Ok(DOC_SESSION.get_or_init(|| Mutex::new(session)))
 }
 
-/// 带字节体积与像素分辨率上限的安全图像解码（防止解压炸弹 OOM）。
+/// 带字节体积、单边维度与总像素数三层校验的安全图像解码（防止解压炸弹 OOM）。
+///
+/// # 参数
+/// * `img_bytes` - 原始编码图片字节流。
+///
+/// # 错误
+/// 当输入体积超过 [`MAX_INPUT_IMAGE_BYTES`]、单边维度超过 [`MAX_DECODE_DIMENSION`]
+/// 或解码后总像素数超过 [`MAX_DECODE_TOTAL_PIXELS`] 时返回 [`anyhow::Error`]。
 fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
     anyhow::ensure!(
         img_bytes.len() <= MAX_INPUT_IMAGE_BYTES,
