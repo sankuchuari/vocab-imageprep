@@ -367,6 +367,107 @@ fn write_model_atomically(
         .context("无法创建唯一的模型临时文件")
 }
 
+/// 计算指定版本号与有效用户 ID（UID）对应的隔离模型缓存目录路径。
+///
+/// # 参数
+/// * `base_dir` - 缓存根目录（如系统临时目录或自定义存储目录）。
+/// * `version` - 当前 crate 版本号（通常传入 `env!("CARGO_PKG_VERSION")`）。
+/// * `uid` - 当前进程有效用户 ID，用于在多用户共享目录下隔离权限边界。
+fn cache_dir_for_uid(base_dir: &Path, version: &str, uid: u32) -> PathBuf {
+    base_dir.join(format!("vocab_imageprep_models_v{version}_u{uid}"))
+}
+
+/// 获取当前进程的有效用户 ID（Effective UID）。
+///
+/// # 安全性说明
+/// 通过 POSIX 标准 FFI `geteuid()` 直接向内核查询真实有效 UID，
+/// 避免信任可被外部环境篡改的 `UID` 或 `USER` 环境变量。
+#[cfg(unix)]
+fn current_effective_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid() 是无副作用的只读系统调用，不会失败且不涉及指针解引用。
+    unsafe { geteuid() }
+}
+
+/// 跨进程/多上下文测试与部署辅助入口：将内置模型与字典按版本与 UID 隔离释放至指定根目录。
+///
+/// # 参数
+/// * `base_dir` - 指定的缓存根目录。
+///
+/// # 返回值
+/// 成功时依次返回 `(det_path, rec_path, dict_path)` 本地文件路径元组。
+fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    #[cfg(unix)]
+    let cache_dir = cache_dir_for_uid(base_dir, env!("CARGO_PKG_VERSION"), current_effective_uid());
+
+    #[cfg(not(unix))]
+    let cache_dir = base_dir.join(format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION")));
+
+    if !cache_dir.exists() {
+        fs::create_dir_all(&cache_dir).context("创建临时模型缓存目录失败")?;
+    }
+
+    // 校验目录本身不是符号链接，并在 Unix 上收紧权限为 0700
+    let dir_meta = fs::symlink_metadata(&cache_dir).context("读取模型缓存目录元数据失败")?;
+    anyhow::ensure!(
+        !dir_meta.file_type().is_symlink() && dir_meta.is_dir(),
+        "模型缓存路径异常（拒绝符号链接）: {}",
+        cache_dir.display()
+    );
+    #[cfg(unix)]
+    set_private_cache_dir_permissions(&cache_dir)?;
+
+    // 校验缓存文件长度与内容指纹，不一致时通过安全原子写入更新
+    let write_if_needed = |name: &str, data: &[u8]| -> Result<PathBuf> {
+        let path = cache_dir.join(name);
+        let expected_hash = fnv1a_64(data);
+
+        let need_write = match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                anyhow::ensure!(
+                    !meta.file_type().is_symlink(),
+                    "模型缓存文件是符号链接: {}",
+                    path.display()
+                );
+                anyhow::ensure!(
+                    meta.is_file(),
+                    "模型缓存文件不是普通文件: {}",
+                    path.display()
+                );
+
+                if meta.len() != data.len() as u64 {
+                    true
+                } else {
+                    match fs::read(&path) {
+                        Ok(existing) => fnv1a_64(&existing) != expected_hash,
+                        Err(_) => true,
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("读取模型缓存文件元数据失败: {}", path.display())
+                });
+            }
+        };
+
+        if need_write {
+            write_model_atomically(&cache_dir, name, data)?;
+        }
+        Ok(path)
+    };
+
+    let det = write_if_needed("ppocrv6_small_det.rten", OCR_DET_BYTES)?;
+    let rec = write_if_needed("ppocrv6_small_rec.rten", OCR_REC_BYTES)?;
+    let dict = write_if_needed("ppocrv6_small_dict.txt", OCR_DICT_BYTES)?;
+
+    Ok((det, rec, dict))
+}
+
+
 #[cfg(unix)]
 fn set_private_cache_dir_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
