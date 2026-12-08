@@ -4,7 +4,6 @@
 //! 集中管理各目标操作系统与 CPU 架构下的默认硬件加速后端调度器（CoreML / DirectML / CUDA / ROCm / NNAPI / XNNPACK），
 //! 消除平台条件编译分支在多个推理模块中的重复维护。
 
-
 use anyhow::{Result, anyhow};
 use ort::{ep::ExecutionProviderDispatch, session::builder::SessionBuilder};
 
@@ -114,10 +113,7 @@ fn parse_android_api_level(raw: &[u8]) -> Option<i32> {
 }
 
 #[cfg(any(target_os = "android", test))]
-fn parse_android_api_level_output(
-    success: bool,
-    stdout: &[u8],
-) -> Option<i32> {
+fn parse_android_api_level_output(success: bool, stdout: &[u8]) -> Option<i32> {
     if !success {
         return None;
     }
@@ -134,8 +130,7 @@ fn parse_android_api_level_output(
 /// 若属性读取或解析失败，返回 0，确保未知版本不会启用 NNAPI。
 #[cfg(target_os = "android")]
 fn android_api_level() -> i32 {
-    static API_LEVEL: std::sync::OnceLock<i32> =
-        std::sync::OnceLock::new();
+    static API_LEVEL: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 
     *API_LEVEL.get_or_init(|| {
         std::process::Command::new("getprop")
@@ -143,10 +138,7 @@ fn android_api_level() -> i32 {
             .output()
             .ok()
             .and_then(|output| {
-                parse_android_api_level_output(
-                    output.status.success(),
-                    &output.stdout,
-                )
+                parse_android_api_level_output(output.status.success(), &output.stdout)
             })
             .unwrap_or(0)
     })
@@ -205,24 +197,13 @@ mod tests {
         ));
     }
 
-
     #[test]
     fn test_android_api_level_rejects_failed_command() {
         // 即使命令失败时 stdout 中有合法数字，也不能信任它。
-        assert_eq!(
-            parse_android_api_level_output(false, b"35"),
-            None
-        );
+        assert_eq!(parse_android_api_level_output(false, b"35"), None);
 
-        assert_eq!(
-            parse_android_api_level_output(true, b"35"),
-            Some(35)
-        );
+        assert_eq!(parse_android_api_level_output(true, b"35"), Some(35));
 
-        assert_eq!(
-            parse_android_api_level_output(true, b"unknown"),
-            None
-        );
+        assert_eq!(parse_android_api_level_output(true, b"unknown"), None);
     }
-
 }

@@ -192,7 +192,7 @@ impl InferenceQueue {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             job.observer.on_progress(id, stage, progress);
         }))
-            .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
+        .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
     }
 
     /// 安全触发观察者完成/终止回调，隔离 `on_finished` 内部的潜在 Panic。
@@ -395,10 +395,7 @@ mod tests {
             InferenceQueue::execute_job(&mut job);
         }));
 
-        assert!(
-            execution.is_ok(),
-            "观察者 Panic 不应直接逃逸任务执行函数"
-        );
+        assert!(execution.is_ok(), "观察者 Panic 不应直接逃逸任务执行函数");
 
         assert!(
             finished.load(Ordering::SeqCst),
