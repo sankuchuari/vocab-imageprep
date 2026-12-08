@@ -6,7 +6,12 @@
 //! - **管线精简加速**：关闭上游 `DOC` 模块已完成的曲面矫正、方向检测等前置模型，启用快速检测框评分过滤低置信度杂点。
 //! - **细粒度锁控制**：推理一结束立即释放全局 `Mutex<RustO>` 守卫，字符串拼接与 JSON 序列化不阻塞并发线程推理。
 
-use std::{fs,io::Write, path::{Path,PathBuf}, sync::OnceLock};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
@@ -444,11 +449,7 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
 /// 2. 临时文件使用 create_new，禁止跟随或覆盖已有文件。
 /// 3. 写入完成并 sync_all 后，通过 rename 原子替换目标文件。
 /// 4. 临时文件名包含 PID 和递增序号，避免同进程并发写入冲突。
-fn write_model_atomically(
-    cache_dir: &Path,
-    name: &str,
-    data: &[u8],
-) -> Result<PathBuf> {
+fn write_model_atomically(cache_dir: &Path, name: &str, data: &[u8]) -> Result<PathBuf> {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -471,9 +472,8 @@ fn write_model_atomically(
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
-            return Err(err).with_context(|| {
-                format!("读取模型缓存目标元数据失败: {}", target_path.display())
-            });
+            return Err(err)
+                .with_context(|| format!("读取模型缓存目标元数据失败: {}", target_path.display()));
         }
     }
 
@@ -482,11 +482,7 @@ fn write_model_atomically(
     // create_new 保证临时文件已存在时不会打开它，更不会跟随符号链接。
     for _ in 0..32 {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_path = cache_dir.join(format!(
-            ".{name}.{}.{}.tmp",
-            std::process::id(),
-            seq
-        ));
+        let temp_path = cache_dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), seq));
 
         let mut file = match create_model_temp_file(&temp_path) {
             Ok(file) => file,
@@ -495,9 +491,8 @@ fn write_model_atomically(
                 continue;
             }
             Err(err) => {
-                return Err(err).with_context(|| {
-                    format!("创建临时模型文件失败: {}", temp_path.display())
-                });
+                return Err(err)
+                    .with_context(|| format!("创建临时模型文件失败: {}", temp_path.display()));
             }
         };
 
@@ -511,24 +506,21 @@ fn write_model_atomically(
 
         if let Err(err) = write_result {
             let _ = fs::remove_file(&temp_path);
-            return Err(err).with_context(|| {
-                format!("写入临时模型文件失败: {}", temp_path.display())
-            });
+            return Err(err)
+                .with_context(|| format!("写入临时模型文件失败: {}", temp_path.display()));
         }
 
         // rename 替换的是目录项本身，不会跟随目标符号链接。
         if let Err(err) = replace_file_atomically(&temp_path, &target_path) {
             let _ = fs::remove_file(&temp_path);
-            return Err(err).with_context(|| {
-                format!("原子替换模型缓存文件失败: {}", target_path.display())
-            });
+            return Err(err)
+                .with_context(|| format!("原子替换模型缓存文件失败: {}", target_path.display()));
         }
 
         return Ok(target_path);
     }
 
-    Err(last_error
-        .unwrap_or_else(|| std::io::Error::other("临时文件重试次数耗尽")))
+    Err(last_error.unwrap_or_else(|| std::io::Error::other("临时文件重试次数耗尽")))
         .context("无法创建唯一的模型临时文件")
 }
 
@@ -569,7 +561,10 @@ fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, Path
     let cache_dir = cache_dir_for_uid(base_dir, env!("CARGO_PKG_VERSION"), current_effective_uid());
 
     #[cfg(not(unix))]
-    let cache_dir = base_dir.join(format!("vocab_imageprep_models_v{}", env!("CARGO_PKG_VERSION")));
+    let cache_dir = base_dir.join(format!(
+        "vocab_imageprep_models_v{}",
+        env!("CARGO_PKG_VERSION")
+    ));
 
     if !cache_dir.exists() {
         fs::create_dir_all(&cache_dir).context("创建临时模型缓存目录失败")?;
@@ -614,9 +609,8 @@ fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, Path
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
             Err(err) => {
-                return Err(err).with_context(|| {
-                    format!("读取模型缓存文件元数据失败: {}", path.display())
-                });
+                return Err(err)
+                    .with_context(|| format!("读取模型缓存文件元数据失败: {}", path.display()));
             }
         };
 
@@ -633,15 +627,12 @@ fn extract_embedded_models_to(base_dir: &Path) -> Result<(PathBuf, PathBuf, Path
     Ok((det, rec, dict))
 }
 
-
 #[cfg(unix)]
 fn set_private_cache_dir_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-        .with_context(|| {
-            format!("设置模型缓存目录权限失败: {}", path.display())
-        })?;
+        .with_context(|| format!("设置模型缓存目录权限失败: {}", path.display()))?;
 
     Ok(())
 }
@@ -701,13 +692,8 @@ mod tests {
             let name = entry.file_name();
             let name = name.to_string_lossy();
 
-            assert!(
-                !name.ends_with(".tmp"),
-                "不应残留临时文件: {}",
-                name
-            );
+            assert!(!name.ends_with(".tmp"), "不应残留临时文件: {}", name);
         }
-
     }
 
     #[test]
@@ -753,10 +739,7 @@ mod tests {
 
         let result = ocr_main_structured(oversized);
 
-        assert!(
-            result.is_err(),
-            "OCR 必须拒绝超过输入大小限制的数据"
-        );
+        assert!(result.is_err(), "OCR 必须拒绝超过输入大小限制的数据");
 
         let error = result.unwrap_err().to_string();
 
@@ -773,10 +756,8 @@ mod tests {
     fn test_model_cache_rejects_symlink_target() {
         use std::os::unix::fs::symlink;
 
-        let dir = std::env::temp_dir().join(format!(
-            "ocr_symlink_target_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ocr_symlink_target_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
@@ -843,10 +824,8 @@ mod tests {
         use std::sync::Arc;
         use std::thread;
 
-        let dir = std::env::temp_dir().join(format!(
-            "ocr_concurrent_write_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ocr_concurrent_write_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
@@ -857,8 +836,7 @@ mod tests {
             let dir = Arc::clone(&dir);
             handles.push(thread::spawn(move || {
                 let content = vec![i; 1024 * 64];
-                write_model_atomically(&dir, "model.rten", &content)
-                    .expect("并发原子写入应成功");
+                write_model_atomically(&dir, "model.rten", &content).expect("并发原子写入应成功");
                 content
             }));
         }
@@ -879,9 +857,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(&*dir)
             .unwrap()
             .filter_map(|entry| entry.ok())
-            .filter(|entry| {
-                entry.file_name().to_string_lossy().ends_with(".tmp")
-            })
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
 
         assert!(leftovers.is_empty(), "不应残留临时文件");
@@ -892,10 +868,7 @@ mod tests {
     /// 测试：目标路径是目录等非普通文件时，必须拒绝写入。
     #[test]
     fn test_model_cache_rejects_non_regular_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "ocr_non_regular_test_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("ocr_non_regular_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
@@ -923,15 +896,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        let path = write_model_atomically(&dir, "model.rten", b"private model")
-            .expect("模型写入应成功");
+        let path =
+            write_model_atomically(&dir, "model.rten", b"private model").expect("模型写入应成功");
 
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
 
-        assert_eq!(
-            mode, 0o600,
-            "模型缓存文件权限应为 0600，不能被其他用户读取"
-        );
+        assert_eq!(mode, 0o600, "模型缓存文件权限应为 0600，不能被其他用户读取");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -941,10 +911,8 @@ mod tests {
     fn test_model_cache_temp_file_rejects_symlink() {
         use std::os::unix::fs::symlink;
 
-        let dir = std::env::temp_dir().join(format!(
-            "ocr_temp_symlink_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ocr_temp_symlink_test_{}", std::process::id()));
 
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -957,10 +925,7 @@ mod tests {
 
         let result = create_model_temp_file(&temp);
 
-        assert!(
-            result.is_err(),
-            "临时文件路径已存在时必须拒绝创建"
-        );
+        assert!(result.is_err(), "临时文件路径已存在时必须拒绝创建");
 
         assert_eq!(
             fs::read(&outside).unwrap(),
@@ -999,8 +964,7 @@ mod tests {
         for _ in 0..4 {
             let root_clone = Arc::clone(&root);
             handles.push(thread::spawn(move || {
-                extract_embedded_models_to(&root_clone)
-                    .expect("向独立临时根目录释放模型应成功")
+                extract_embedded_models_to(&root_clone).expect("向独立临时根目录释放模型应成功")
             }));
         }
 
@@ -1025,9 +989,10 @@ mod tests {
 
         // 3. 校验缓存目录无残留 .tmp 临时文件
         let cache_dir = expected_det.parent().unwrap();
-        let has_tmp = fs::read_dir(cache_dir).unwrap().flatten().any(|entry| {
-            entry.file_name().to_string_lossy().ends_with(".tmp")
-        });
+        let has_tmp = fs::read_dir(cache_dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"));
         assert!(!has_tmp, "模型缓存目录不应残留 .tmp 临时文件");
 
         let _ = fs::remove_dir_all(&*root);
@@ -1068,24 +1033,13 @@ mod tests {
         let target = dir.join("model.rten");
 
         // 第一次写入
-        let first = write_model_atomically(
-            &dir,
-            "model.rten",
-            b"old model content",
-        )
+        let first = write_model_atomically(&dir, "model.rten", b"old model content")
             .expect("首次写入应成功");
 
-        assert_eq!(
-            fs::read(&first).unwrap(),
-            b"old model content"
-        );
+        assert_eq!(fs::read(&first).unwrap(), b"old model content");
 
         // 第二次写入：目标文件已经存在
-        let second = write_model_atomically(
-            &dir,
-            "model.rten",
-            b"new model content",
-        )
+        let second = write_model_atomically(&dir, "model.rten", b"new model content")
             .expect("替换已存在的文件应成功");
 
         assert_eq!(second, target);
@@ -1100,10 +1054,7 @@ mod tests {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().to_string();
 
-            assert!(
-                !name.ends_with(".tmp"),
-                "发现残留临时文件: {name}"
-            );
+            assert!(!name.ends_with(".tmp"), "发现残留临时文件: {name}");
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -1122,18 +1073,10 @@ mod tests {
             .parse()
             .expect("无效的 payload ID");
 
-        let payload = format!(
-            "model-data-from-process-{id}-{}",
-            "X".repeat(1024 * 64)
-        )
-            .into_bytes();
+        let payload =
+            format!("model-data-from-process-{id}-{}", "X".repeat(1024 * 64)).into_bytes();
 
-        write_model_atomically(
-            &dir,
-            "shared_model.rten",
-            &payload,
-        )
-            .expect("子进程写入模型失败");
+        write_model_atomically(&dir, "shared_model.rten", &payload).expect("子进程写入模型失败");
     }
 
     #[test]
@@ -1154,13 +1097,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
 
         let payloads: Vec<Vec<u8>> = (0..4)
-            .map(|i| {
-                format!(
-                    "model-data-from-process-{i}-{}",
-                    "X".repeat(1024 * 64)
-                )
-                    .into_bytes()
-            })
+            .map(|i| format!("model-data-from-process-{i}-{}", "X".repeat(1024 * 64)).into_bytes())
             .collect();
 
         let mut children = Vec::new();
@@ -1185,16 +1122,12 @@ mod tests {
         for mut child in children {
             let status = child.wait().expect("等待子进程失败");
 
-            assert!(
-                status.success(),
-                "并发写入子进程异常退出: {status}"
-            );
+            assert!(status.success(), "并发写入子进程异常退出: {status}");
         }
 
         let target = dir.join("shared_model.rten");
 
-        let final_data = fs::read(&target)
-            .expect("最终模型缓存文件不存在");
+        let final_data = fs::read(&target).expect("最终模型缓存文件不存在");
 
         // 最终文件必须是某一个进程完整写入的内容，
         // 不能是多个进程内容交错或截断后的数据。
@@ -1208,10 +1141,7 @@ mod tests {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().to_string();
 
-            assert!(
-                !name.ends_with(".tmp"),
-                "并发写入后残留临时文件: {name}"
-            );
+            assert!(!name.ends_with(".tmp"), "并发写入后残留临时文件: {name}");
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -1235,14 +1165,9 @@ mod tests {
 
         let uid = current_effective_uid();
 
-        let (det, rec, dict) = extract_embedded_models_to(&root)
-            .expect("模型释放应成功");
+        let (det, rec, dict) = extract_embedded_models_to(&root).expect("模型释放应成功");
 
-        let expected_dir = cache_dir_for_uid(
-            &root,
-            env!("CARGO_PKG_VERSION"),
-            uid,
-        );
+        let expected_dir = cache_dir_for_uid(&root, env!("CARGO_PKG_VERSION"), uid);
 
         let actual_dir = det.parent().unwrap();
 
@@ -1258,17 +1183,9 @@ mod tests {
         assert_eq!(dict.parent().unwrap(), actual_dir);
 
         // 验证缓存目录权限为 0700
-        let mode = fs::metadata(actual_dir)
-            .unwrap()
-            .permissions()
-            .mode() & 0o777;
+        let mode = fs::metadata(actual_dir).unwrap().permissions().mode() & 0o777;
 
-        assert_eq!(
-            mode,
-            0o700,
-            "缓存目录权限必须为 0700，实际为 {:o}",
-            mode
-        );
+        assert_eq!(mode, 0o700, "缓存目录权限必须为 0700，实际为 {:o}", mode);
 
         let _ = fs::remove_dir_all(&root);
     }
