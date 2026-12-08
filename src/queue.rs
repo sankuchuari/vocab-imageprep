@@ -1,22 +1,24 @@
-//! 异步 OCR 推理调度与任务队列模块
+//! 异步 OCR 推理调度与任务队列模块。
 //!
 //! 提供有界后台单线程推理队列（[`InferenceQueue`]），支持任务的非阻塞提交、
 //! 协作式取消（[`CancelToken`]）以及基于观察者模式的细粒度进度回调（[`TaskObserver`]）。
 
-use crate::{doc, ocr};
-use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::{self, SyncSender},
+    mpsc::{self, SyncSender, TrySendError},
 };
 use std::thread;
+
+use anyhow::{Result, anyhow};
+
+use crate::{doc, ocr};
 
 /// 全局唯一推理任务标识符
 pub type TaskId = u64;
 
-/// 推理流水线细粒度执行阶段
+/// 推理流水线细粒度执行阶段。
 ///
 /// 用于驱动前端进度条渲染与实时状态文案展示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub enum ProcessStage {
     Cancelled,
 }
 
-/// 跨线程协作式取消令牌
+/// 跨线程协作式取消令牌。
 ///
 /// 内部通过 [`Arc<AtomicBool>`] 实现无锁状态共享，可在任意线程安全克隆并触发取消。
 #[derive(Debug, Clone, Default)]
@@ -44,19 +46,19 @@ pub struct CancelToken {
 }
 
 impl CancelToken {
-    /// 创建一个处于未取消状态的令牌实例
+    /// 创建一个处于未取消状态的令牌实例。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 标记当前任务为已取消状态
+    /// 标记当前任务为已取消状态。
     ///
     /// 使用 [`Ordering::Release`] 确保取消信号能及时对后台工作线程可见。
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
 
-    /// 检查当前任务是否已被取消
+    /// 检查当前任务是否已被取消。
     ///
     /// 使用 [`Ordering::Acquire`] 与 [`CancelToken::cancel`] 配对，保证内存可见性。
     pub fn is_cancelled(&self) -> bool {
@@ -64,31 +66,31 @@ impl CancelToken {
     }
 }
 
-/// 待推理图像的输入数据源
+/// 待推理图像的输入数据源。
 pub enum ImageInput {
     /// 本地文件系统中的图像路径
     Path(PathBuf),
-    /// 内存中的原始图像编码字节流（如 JPEG/PNG/BMP）
+    /// 内存中的原始图像编码字节流（如 JPEG / PNG / BMP）
     Bytes(Vec<u8>),
 }
 
-/// 推理任务生命周期与进度回调接口
+/// 推理任务生命周期与进度回调接口。
 ///
 /// 实现者需满足 `Send + 'static` 约束，以便安全跨越线程边界传递至后台推理工作线程。
 pub trait TaskObserver: Send + 'static {
-    /// 当任务进入新阶段或进度更新时触发
+    /// 当任务进入新阶段或进度更新时触发。
     ///
     /// # 参数
-    /// * `task_id` - 当前任务 ID
-    /// * `stage` - 当前所处的流水线阶段
-    /// * `progress` - 归一化进度值，范围 `[0.0, 1.0]`
+    /// * `task_id` - 当前任务 ID。
+    /// * `stage` - 当前所处的流水线阶段。
+    /// * `progress` - 归一化进度值，范围 `[0.0, 1.0]`。
     fn on_progress(&mut self, task_id: TaskId, stage: ProcessStage, progress: f32);
 
-    /// 当任务终止（成功完成、发生错误或被取消）时触发，每个任务仅调用一次
+    /// 当任务终止（成功完成、发生错误或被取消）时触发，每个任务严格仅调用一次。
     ///
     /// # 参数
-    /// * `task_id` - 当前任务 ID
-    /// * `result` - 成功时返回序列化后的 JSON 字符串，失败或取消时返回对应错误
+    /// * `task_id` - 当前任务 ID。
+    /// * `result` - 成功时返回序列化后的 JSON 字符串，失败或取消时返回对应错误。
     fn on_finished(&mut self, task_id: TaskId, result: Result<String>);
 }
 
@@ -100,7 +102,7 @@ struct QueuedJob {
     observer: Box<dyn TaskObserver>,
 }
 
-/// 全局有界异步推理队列
+/// 全局有界异步推理队列。
 ///
 /// 采用单工作线程消费者模型串行处理推理任务，避免并发模型推理引发的显存/内存峰值溢出（OOM）。
 pub struct InferenceQueue {
@@ -112,7 +114,7 @@ pub struct InferenceQueue {
 static GLOBAL_QUEUE: OnceLock<InferenceQueue> = OnceLock::new();
 
 impl InferenceQueue {
-    /// 获取全局唯一的推理队列单例
+    /// 获取全局唯一的推理队列单例。
     ///
     /// 首次调用时惰性初始化后台工作线程，队列有界容量固定为 `32`，
     /// 用于在高频连续拍照场景下提供背压保护，防止内存积压导致 OOM。
@@ -120,7 +122,7 @@ impl InferenceQueue {
         GLOBAL_QUEUE.get_or_init(|| Self::start_worker(32))
     }
 
-    /// 创建指定容量的有界同步通道并启动后台推理工作线程
+    /// 创建指定容量的有界同步通道并启动后台推理工作线程。
     ///
     /// # Panics
     /// 若操作系统拒绝创建后台线程（资源耗尽），将触发 panic。
@@ -142,17 +144,21 @@ impl InferenceQueue {
         }
     }
 
-    /// 非阻塞提交推理任务至队列
+    /// 非阻塞提交推理任务至队列。
     ///
     /// 不会阻塞调用方线程（如 UI 线程）。若队列已满则立即返回背压错误，
     /// 且不会提前触发任何 `on_progress` 回调，保证“凡是收到进度回调的任务必有 `on_finished` 闭环”。
     ///
     /// # 参数
-    /// * `input` - 图像路径或字节数据
-    /// * `observer` - 任务状态与结果回调监听器
+    /// * `input` - 图像路径或字节数据。
+    /// * `observer` - 任务状态与结果回调监听器。
     ///
     /// # 返回值
-    /// 成功时返回 `(TaskId, CancelToken)` 元组；若队列已满则返回背压错误。
+    /// 成功时返回 `(TaskId, CancelToken)` 元组。
+    ///
+    /// # 错误
+    /// * 当有界队列已满（背压）时返回队列满提示错误，调用方可稍后重试。
+    /// * 当后台工作线程异常断开时返回线程退出错误。
     pub fn submit<O: TaskObserver>(
         &self,
         input: ImageInput,
@@ -168,14 +174,15 @@ impl InferenceQueue {
             observer: Box::new(observer),
         };
 
-        self.sender
-            .try_send(job)
-            .map_err(|_| anyhow!("推理任务队列已满，请稍后再试"))?;
+        self.sender.try_send(job).map_err(|err| match err {
+            TrySendError::Full(_) => anyhow!("推理任务队列已满（容量 32），请稍后再试"),
+            TrySendError::Disconnected(_) => anyhow!("后台推理工作线程已意外退出"),
+        })?;
 
         Ok((id, cancel_token))
     }
 
-    /// 在后台工作线程中按顺序执行单个推理任务的完整流水线
+    /// 在后台工作线程中按顺序执行单个推理任务的完整流水线。
     ///
     /// 执行流程：取消检查 -> 入队进度派发 -> 引擎预热 -> 文档曲面矫正 -> 二次取消检查 -> OCR 文字识别。
     fn execute_job(job: &mut QueuedJob) {
