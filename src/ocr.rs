@@ -510,13 +510,22 @@ mod tests {
         assert_eq!(det_disk.len(), OCR_DET_BYTES.len());
         assert_eq!(rec_disk.len(), OCR_REC_BYTES.len());
         assert_eq!(dict_disk, OCR_DICT_BYTES);
+        
+        // 3. 验证缓存目录中没有残留临时文件
+        let cache_dir = det_path.parent().unwrap();
 
-        // 3. 验证原子重命名后无残留 .tmp 临时文件
-        let tmp_det = det_path
-            .parent()
-            .unwrap()
-            .join(format!("ppocrv6_small_det.rten.{}.tmp", std::process::id()));
-        assert!(!tmp_det.exists(), "不应残留未清理的 .tmp 临时文件");
+        for entry in fs::read_dir(cache_dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+
+            assert!(
+                !name.ends_with(".tmp"),
+                "不应残留临时文件: {}",
+                name
+            );
+        }
+
     }
 
     #[test]
