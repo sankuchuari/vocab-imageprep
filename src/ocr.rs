@@ -6,7 +6,7 @@
 //! - **管线精简加速**：关闭上游 `DOC` 模块已完成的曲面矫正、方向检测等前置模型，启用快速检测框评分过滤低置信度杂点。
 //! - **细粒度锁控制**：推理一结束立即释放全局 `Mutex<RustO>` 守卫，字符串拼接与 JSON 序列化不阻塞并发线程推理。
 
-use std::{fs, path::PathBuf, sync::OnceLock};
+use std::{fs,io::Write, path::{Path,PathBuf}, sync::OnceLock};
 
 use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
