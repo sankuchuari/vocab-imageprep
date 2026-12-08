@@ -113,6 +113,18 @@ fn parse_android_api_level(raw: &[u8]) -> Option<i32> {
     Some(level)
 }
 
+#[cfg(any(target_os = "android", test))]
+fn parse_android_api_level_output(
+    success: bool,
+    stdout: &[u8],
+) -> Option<i32> {
+    if !success {
+        return None;
+    }
+
+    parse_android_api_level(stdout)
+}
+
 /// 读取并缓存 Android 系统 API Level（`ro.build.version.sdk`）。
 ///
 /// # 特性
