@@ -1027,9 +1027,10 @@ mod tests {
 
         let dir = PathBuf::from(dir);
 
-        let Some(payload) = std::env::var_os("OCR_TEST_PAYLOAD") else {
-            panic!("缺少 OCR_TEST_PAYLOAD");
-        };
+        let id: usize = std::env::var("OCR_TEST_PAYLOAD_ID")
+            .expect("缺少 OCR_TEST_PAYLOAD_ID")
+            .parse()
+            .expect("无效的 payload ID");
 
         let payload = payload.to_string_lossy().as_bytes().to_vec();
 
