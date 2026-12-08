@@ -735,4 +735,48 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_model_cache_temp_file_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ocr_temp_symlink_test_{}",
+            std::process::id()
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let outside = dir.join("outside.txt");
+        let temp = dir.join(".model.rten.test.tmp");
+
+        fs::write(&outside, b"original").unwrap();
+        symlink(&outside, &temp).unwrap();
+
+        let result = create_model_temp_file(&temp);
+
+        assert!(
+            result.is_err(),
+            "临时文件路径已存在时必须拒绝创建"
+        );
+
+        assert_eq!(
+            fs::read(&outside).unwrap(),
+            b"original",
+            "不能修改符号链接指向的文件"
+        );
+
+        assert!(
+            fs::symlink_metadata(&temp)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "原有符号链接不应被替换"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
