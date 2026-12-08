@@ -1078,7 +1078,7 @@ mod tests {
                 .arg("ocr::tests::cross_process_writer_worker")
                 .arg("--nocapture")
                 .env("OCR_TEST_CACHE_DIR", &dir)
-                .env("OCR_TEST_PAYLOAD", payload_string)
+                .env("OCR_TEST_PAYLOAD_ID", i.to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit())
