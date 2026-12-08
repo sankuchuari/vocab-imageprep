@@ -290,7 +290,7 @@ fn replace_file_atomically(
     const MAX_ATTEMPTS: usize = 8;
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe  extern "system" {
         fn MoveFileExW(
             lpExistingFileName: *const u16,
             lpNewFileName: *const u16,
