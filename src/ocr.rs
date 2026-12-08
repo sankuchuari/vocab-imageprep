@@ -285,15 +285,35 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
     const ERROR_SHARING_VIOLATION: i32 = 32;
     const ERROR_LOCK_VIOLATION: i32 = 33;
 
+    const WAIT_OBJECT_0: u32 = 0x00000000;
+    const WAIT_ABANDONED: u32 = 0x00000080;
+    const WAIT_TIMEOUT: u32 = 0x00000102;
+    const WAIT_FAILED: u32 = 0xFFFFFFFF;
+
+    const MUTEX_WAIT_TIMEOUT_MS: u32 = 30_000;
     const MAX_ATTEMPTS: usize = 8;
 
+    type Handle = *mut c_void;
+
     #[link(name = "kernel32")]
-    unsafe  extern "system" {
+    unsafe extern "system" {
         fn MoveFileExW(
             lpExistingFileName: *const u16,
             lpNewFileName: *const u16,
             dwFlags: u32,
         ) -> i32;
+
+        fn CreateMutexW(
+            lpMutexAttributes: *const c_void,
+            bInitialOwner: i32,
+            lpName: *const u16,
+        ) -> Handle;
+
+        fn WaitForSingleObject(hHandle: Handle, dwMilliseconds: u32) -> u32;
+
+        fn ReleaseMutex(hMutex: Handle) -> i32;
+
+        fn CloseHandle(hObject: Handle) -> i32;
     }
 
     let source_wide: Vec<u16> = source
@@ -308,50 +328,114 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
         .chain(std::iter::once(0))
         .collect();
 
-    // 同一进程内串行化 Windows 文件替换，避免多个线程同时替换同一目标文件。
-    static REPLACE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // Windows 命名 Mutex：
+    // 同一 Windows 会话中的多个进程共享这把锁。
+    let mutex_name: Vec<u16> = "Local\\vocab_imageprep_model_cache_replace_v1"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
 
-    let _replace_guard = REPLACE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
 
-    for attempt in 0..MAX_ATTEMPTS {
-        let result = unsafe {
-            MoveFileExW(
-                source_wide.as_ptr(),
-                destination_wide.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-
-        if result != 0 {
-            return Ok(());
-        }
-
-        let error = std::io::Error::last_os_error();
-
-        let is_retryable = matches!(
-            error.raw_os_error(),
-            Some(ERROR_ACCESS_DENIED)
-                | Some(ERROR_SHARING_VIOLATION)
-                | Some(ERROR_LOCK_VIOLATION)
-        );
-
-        if !is_retryable || attempt + 1 == MAX_ATTEMPTS {
-            return Err(error);
-        }
-
-        // 逐步增加等待时间：10ms、20ms、30ms……
-        thread::sleep(Duration::from_millis(10 * (attempt as u64 + 1)));
+    if mutex.is_null() {
+        return Err(std::io::Error::last_os_error());
     }
 
-    // 正常情况下不会执行到这里。
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Other,
-        "原子替换模型缓存文件失败：重试次数已耗尽",
-    ))
-}
+    let wait_result = unsafe { WaitForSingleObject(mutex, MUTEX_WAIT_TIMEOUT_MS) };
 
+    match wait_result {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => {
+            // 成功获得锁。
+            // WAIT_ABANDONED 表示之前的持有进程异常退出，
+            // 当前进程已经获得该锁，可以继续执行。
+        }
+        WAIT_TIMEOUT => {
+            unsafe {
+                CloseHandle(mutex);
+            }
+
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "等待模型缓存跨进程互斥锁超时",
+            ));
+        }
+        WAIT_FAILED => {
+            let error = std::io::Error::last_os_error();
+
+            unsafe {
+                CloseHandle(mutex);
+            }
+
+            return Err(error);
+        }
+        other => {
+            unsafe {
+                CloseHandle(mutex);
+            }
+
+            return Err(std::io::Error::other(format!(
+                "等待模型缓存互斥锁失败，Windows 状态码: {other:#x}"
+            )));
+        }
+    }
+
+    // 锁已取得。把替换操作放进闭包，
+    // 确保无论成功还是失败，后面都会释放 Mutex。
+    let operation_result = (|| -> std::io::Result<()> {
+        for attempt in 0..MAX_ATTEMPTS {
+            let result = unsafe {
+                MoveFileExW(
+                    source_wide.as_ptr(),
+                    destination_wide.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+
+            if result != 0 {
+                return Ok(());
+            }
+
+            let error = std::io::Error::last_os_error();
+
+            let is_retryable = matches!(
+                error.raw_os_error(),
+                Some(ERROR_ACCESS_DENIED)
+                    | Some(ERROR_SHARING_VIOLATION)
+                    | Some(ERROR_LOCK_VIOLATION)
+            );
+
+            if !is_retryable || attempt + 1 == MAX_ATTEMPTS {
+                return Err(error);
+            }
+
+            // 逐步退避：10ms、20ms、30ms……
+            thread::sleep(Duration::from_millis(10 * (attempt as u64 + 1)));
+        }
+
+        Err(std::io::Error::other(
+            "原子替换模型缓存文件失败：重试次数已耗尽",
+        ))
+    })();
+
+    // 释放命名 Mutex，并关闭 Windows 句柄。
+    let release_result = unsafe { ReleaseMutex(mutex) };
+
+    let release_error = if release_result == 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
+
+    unsafe {
+        CloseHandle(mutex);
+    }
+
+    match (operation_result, release_error) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Some(error)) => Err(error),
+        (Ok(()), None) => Ok(()),
+    }
+}
 
 /// 原子写入模型缓存文件。
 ///
