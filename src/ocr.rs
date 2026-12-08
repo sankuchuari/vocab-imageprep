@@ -367,6 +367,18 @@ fn write_model_atomically(
         .context("无法创建唯一的模型临时文件")
 }
 
+#[cfg(unix)]
+fn set_private_cache_dir_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .with_context(|| {
+            format!("设置模型缓存目录权限失败: {}", path.display())
+        })?;
+
+    Ok(())
+}
+
 /// 内置 OCR 模型文件按需释放与版本隔离缓存。
 ///
 /// # 作用
