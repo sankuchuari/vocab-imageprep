@@ -371,12 +371,7 @@ mod tests {
         }
 
         impl TaskObserver for PanicObserver {
-            fn on_progress(
-                &mut self,
-                _task_id: TaskId,
-                _stage: ProcessStage,
-                _progress: f32,
-            ) {
+            fn on_progress(&mut self, _task_id: TaskId, _stage: ProcessStage, _progress: f32) {
                 panic!("模拟恶意或异常 TaskObserver 回调");
             }
 
