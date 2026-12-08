@@ -417,10 +417,7 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
         cache_dir.display()
     );
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700));
-    }
+    set_private_cache_dir_permissions(&cache_dir)?;
 
     // 闭包 write_if_needed：拒绝符号链接 + 检查长度与 FNV-1a 内容哈希，不一致则通过 PID 临时文件原子写入
     // 校验缓存文件长度与内容指纹，不一致时通过安全原子写入更新。
