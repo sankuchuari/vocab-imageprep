@@ -410,6 +410,7 @@ fn ensure_embedded_models() -> Result<(PathBuf, PathBuf, PathBuf)> {
     }
 
     // 闭包 write_if_needed：拒绝符号链接 + 检查长度与 FNV-1a 内容哈希，不一致则通过 PID 临时文件原子写入
+    // 校验缓存文件长度与内容指纹，不一致时通过安全原子写入更新。
     let write_if_needed = |name: &str, data: &[u8]| -> Result<PathBuf> {
         let path = cache_dir.join(name);
         let expected_hash = fnv1a_64(data);
