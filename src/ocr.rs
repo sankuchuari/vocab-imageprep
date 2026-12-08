@@ -250,6 +250,19 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+fn create_model_temp_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    options.open(path)
+}
+
 /// 原子写入模型缓存文件。
 ///
 /// 安全约束：
