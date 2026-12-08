@@ -16,6 +16,9 @@ use rusto::{
 };
 use serde::Serialize;
 
+/// OCR 最大输入字节数
+const MAX_OCR_INPUT_BYTES: usize = 32 * 1024 * 1024;
+
 /// 编译期直接将 OCR 检测模型、识别模型与字符字典打进 rlib 二进制产物中
 const OCR_DET_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_det.rten");
 const OCR_REC_BYTES: &[u8] = include_bytes!("../models/ppocrv6_small_rec.rten");
