@@ -9,12 +9,12 @@
 整合 **UVDoc**（基于 ONNX Runtime 的文档几何矫正与曝光增强）与 **PP-OCRv6**（基于 RustO / RTen 的文本检测与识别），
 全链路纯内存字节流流转（单通道 L8 无压缩 BMP），支持桌面端与移动端多线程安全调用。
 
-![Rust](https://img.shields.io/badge/Rust-1.85%2B-dea584?style=for-the-logo\&logo=rust\&logoColor=white)
-![Platforms](https://img.shields.io/badge/Platform-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Android-blue?style=for-the-square\&logo=linux\&logoColor=white)
-![Engine](https://img.shields.io/badge/Engine-UVDoc%20%2B%20PP--OCRv6-orange?style=for-the-square)
-![Memory](https://img.shields.io/badge/Memory-In--Process%20Zero--Copy-brightgreen?style=for-the-square)
-![Thread](https://img.shields.io/badge/Safety-Send%20%2B%20Sync%20Safe-8A2BE2?style=for-the-square)
-![License](https://img.shields.io/badge/License-BSD--3--Clause-yellow?style=for-the-square)
+![Rust](https://img.shields.io/badge/Rust-1.85%2B-dea584?style=for-the-badge\&logo=rust\&logoColor=white)
+![Platforms](https://img.shields.io/badge/Platform-macOS%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Android-blue?style=for-the-badge\&logo=linux\&logoColor=white)
+![Engine](https://img.shields.io/badge/Engine-UVDoc%20%2B%20PP--OCRv6-orange?style=for-the-badge)
+![Memory](https://img.shields.io/badge/Memory-In--Process%20Zero--Copy-brightgreen?style=for-the-badge)
+![Thread](https://img.shields.io/badge/Safety-Send%20%2B%20Sync%20Safe-8A2BE2?style=for-the-badge)
+![License](https://img.shields.io/badge/License-BSD--3--Clause-yellow?style=for-the-badge)
 [![Cross-platform CI](https://github.com/sankuchuari/vocab-imageprep/actions/workflows/cross-platform.yml/badge.svg)](https://github.com/sankuchuari/vocab-imageprep/actions/workflows/cross-platform.yml)
 
 **全链路数据流**
