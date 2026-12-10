@@ -4,7 +4,7 @@
 
 # vocab-imageprep
 
-**基于 Rust 构建的跨平台端到端文档曲面矫正与轻量级 OCR 文字识别引擎库（`rlib`）**
+**基于 Rust 构建的跨平台端到端文档曲面矫正与 OCR 文字识别引擎库（`rlib`）**
 
 整合 **UVDoc**（基于 ONNX Runtime 的文档几何矫正与曝光增强）与 **PP-OCRv6**（基于 RustO / RTen 的文本检测与识别），
 全链路纯内存字节流流转（单通道 L8 无压缩 BMP），支持桌面端与移动端多线程安全调用。
@@ -83,12 +83,12 @@ flowchart LR
 
 ## 🎯 核心特性
 
-|                                              徽章                                             | 特性                         | 说明                                                                                                                                                                                  |
-| :-------------------------------------------------------------------------------------------: | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|   ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-square)  | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
-|   ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-square)  | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
-| ![Concurrency](https://img.shields.io/badge/Concurrency-有界队列-e05d44?style=for-the-square) | **高并发与安全防护**         | 全局单例懒加载 + 细粒度互斥锁控制；内置图像解压炸弹（Decompression Bomb）分辨率与内存上限保护；提供有界后台异步推理队列（`InferenceQueue`）与协作式取消（`CancelToken`）。            |
-|       ![Export](https://img.shields.io/badge/Export-双模式-6f42c1?style=for-the-square)       | **双模式结果导出**           | 支持零反序列化开销的结构化 `OcrResponse` 输出，也提供序列化 JSON 字符串入口，适配纯 Rust 调用方与 FFI / 跨语言接口。                                                                  |
+|                                             徽章                                             | 特性                         | 说明                                                                                                                                                                                  |
+| :------------------------------------------------------------------------------------------: | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+|  ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-badge)   | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
+|  ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-badge)   | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
+| ![Concurrency](https://img.shields.io/badge/Concurrency-有界队列-e05d44?style=for-the-badge) | **高并发与安全防护**         | 全局单例懒加载 + 细粒度互斥锁控制；内置图像解压炸弹（Decompression Bomb）分辨率与内存上限保护；提供有界后台异步推理队列（`InferenceQueue`）与协作式取消（`CancelToken`）。            |
+|       ![Export](https://img.shields.io/badge/Export-双模式-6f42c1?style=for-the-badge)       | **双模式结果导出**           | 支持零反序列化开销的结构化 `OcrResponse` 输出，也提供序列化 JSON 字符串入口，适配纯 Rust 调用方与 FFI / 跨语言接口。                                                                  |
 
 ## 🧪 跨平台持续集成与回归测试
 
@@ -129,10 +129,10 @@ CI 状态以页面顶部的 **Cross-platform CI** 徽章及 [GitHub Actions 工�
 
 > **测试样本**：高分辨率双栏英语课本实拍图（含 36 个高频词条与多行中文释义），Release 模式（`--release`）端到端全链路实测（包含图像解码、UVDoc 文档曲面矫正、灰度锐化、PP-OCRv6 检测与识别）。
 
-| 测试平台                                           |        推理后端        | 首次冷启动（含模型加载） | 稳态热推理（`warmup` 后） |   单页词条检出率  |
+| 测试平台                                           |        推理后端        | 首次冷启动（含模型加载） | 稳态热推理（`warmup` 后） |  单页词条检出率   |
 | :------------------------------------------------- | :--------------------: | :----------------------: | :-----------------------: | :---------------: |
-| **macOS** (`aarch64-apple-darwin` · Apple Silicon) |      CoreML / RTen     |         `~5.13 s`        | **`~1.80 s`**（OCR 阶段） | `36 / 36`（100%） |
-| **Windows** (`x86_64-pc-windows-msvc`)             | DirectML / CUDA / RTen |         `~5.28 s`        | **`~2.28 s`**（OCR 阶段） | `36 / 36`（100%） |
+| **macOS** (`aarch64-apple-darwin` · Apple Silicon) |     CoreML / RTen      |        `~5.13 s`         | **`~1.80 s`**（OCR 阶段） | `36 / 36`（100%） |
+| **Windows** (`x86_64-pc-windows-msvc`)             | DirectML / CUDA / RTen |        `~5.28 s`         | **`~2.28 s`**（OCR 阶段） | `36 / 36`（100%） |
 
 - **架构收益说明**：调用 `warmup()` 后，双引擎模型常驻内存单例，稳态请求自动命中无锁快路径，**彻底消除首次模型加载与动态库初始化开销**，后续单页端到端处理稳定在 **2 秒左右**。
 
@@ -315,12 +315,12 @@ environment/
 
 > **说明**：`OCR` 模块（RTen）为纯 Rust 编译，**无需外部动态库**；`DOC` 模块依赖 **ONNX Runtime**，各平台放置规则如下。
 
-|                                                          目标平台                                                         |            加速后端            | 动态库放置位置与环境变量说明                                                                                                                                                                                                                                                                                                                    |
-| :-----------------------------------------------------------------------------------------------------------------------: | :----------------------------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|              ![macOS](https://img.shields.io/badge/macOS%2F-iOS-000000?style=for-the-square) **macOS / iOS**              |       CoreML（自动挂载）       | 随 `ort` 构建配置静态链接或打包进 App `Frameworks/` 目录，无需额外放置 `.dylib`。                                                                                                                                                                                                                                                               |
-|             ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-square) **Windows (x64)**            |   DirectML / CUDA（自动挂载）  | 将 `onnxruntime.dll`（及 CUDA 依赖 DLL，若启用）放置在最终可执行文件（`.exe`）同级目录。                                                                                                                                                                                                                                                        |
-| ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=for-the-square\&logo=linux\&logoColor=black) **Linux (x64)** |    动态加载 (`load-dynamic`)   | 仅信任以下**规范化绝对路径**（按优先级查找，禁止从当前工作目录加载）：<br>1. 环境变量 `ORT_DYLIB_PATH` 指定的完整路径； <br>2. 可执行文件同级目录下的 `./libonnxruntime.so`； <br>3. 开发期项目根目录 `environment/linux-x64-{cuda\|rocm\|cpu}/libonnxruntime.so`； 4. 系统标准目录 `/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`。 |
-|  ![Android](https://img.shields.io/badge/Android-3DDC84?style=for-the-square\&logo=android\&logoColor=black) **Android**  | 动态加载 (`libonnxruntime.so`) | 将对应 ABI（`arm64-v8a` / `armeabi-v7a` / `x86_64`）的 `libonnxruntime.so` 放入 `jniLibs/<ABI>/` 目录随 APK/AAR 打包；或通过 `ORT_DYLIB_PATH` 指定完整路径。                                                                                                                                                                                    |
+|                                                         目标平台                                                         |            加速后端            | 动态库放置位置与环境变量说明                                                                                                                                                                                                                                                                                                                    |
+| :----------------------------------------------------------------------------------------------------------------------: | :----------------------------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+|              ![macOS](https://img.shields.io/badge/macOS%2F-iOS-000000?style=for-the-badge) **macOS / iOS**              |       CoreML（自动挂载）       | 随 `ort` 构建配置静态链接或打包进 App `Frameworks/` 目录，无需额外放置 `.dylib`。                                                                                                                                                                                                                                                               |
+|            ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge) **Windows (x64)**             |  DirectML / CUDA（自动挂载）   | 将 `onnxruntime.dll`（及 CUDA 依赖 DLL，若启用）放置在最终可执行文件（`.exe`）同级目录。                                                                                                                                                                                                                                                        |
+| ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=for-the-badge\&logo=linux\&logoColor=black) **Linux (x64)** |   动态加载 (`load-dynamic`)    | 仅信任以下**规范化绝对路径**（按优先级查找，禁止从当前工作目录加载）：<br>1. 环境变量 `ORT_DYLIB_PATH` 指定的完整路径； <br>2. 可执行文件同级目录下的 `./libonnxruntime.so`； <br>3. 开发期项目根目录 `environment/linux-x64-{cuda\|rocm\|cpu}/libonnxruntime.so`； 4. 系统标准目录 `/usr/local/lib`、`/usr/lib`、`/usr/lib/x86_64-linux-gnu`。 |
+|  ![Android](https://img.shields.io/badge/Android-3DDC84?style=for-the-badge\&logo=android\&logoColor=black) **Android**  | 动态加载 (`libonnxruntime.so`) | 将对应 ABI（`arm64-v8a` / `armeabi-v7a` / `x86_64`）的 `libonnxruntime.so` 放入 `jniLibs/<ABI>/` 目录随 APK/AAR 打包；或通过 `ORT_DYLIB_PATH` 指定完整路径。                                                                                                                                                                                    |
 
 ### ⚙️ 可选运行时环境变量
 
@@ -358,7 +358,7 @@ class MainApplication : Application() {
 }
 ```
 
-> **缓存隔离说明**：库内部会自动在指定目录下创建版本及用户隔离目录（Unix/Android 下按 POSIX 有效 UID 隔离为 vocab_imageprep_models_v<CARGO_PKG_VERSION>_u<EUID> 并收紧目录权限为 0700、缓存文件权限为 0600），通过 64 位 FNV-1a 内容指纹校验完整性，并使用独占临时文件（create_new(true)）配合跨平台原子替换（Unix rename / Windows 会话级命名互斥锁 + MoveFileExW 覆盖）保证发版升级与多进程并发初始化安全。
+> **缓存隔离说明**：库内部会自动在指定目录下创建版本及用户隔离目录（Unix/Android 下按 crate 版本号与进程 POSIX 有效 UID 隔离为 `vocab_imageprep_models_v{版本号}_u{UID}` 形式的独立目录并收紧目录权限为 0700、缓存文件权限为 0600），通过 64 位 FNV-1a 内容指纹校验完整性，并使用独占临时文件（create_new(true)）配合跨平台原子替换（Unix rename / Windows 会话级命名互斥锁 + MoveFileExW 覆盖）保证发版升级与多进程并发初始化安全。
 
 ---
 
@@ -415,7 +415,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 <div align="center">
 
-![Built with Rust](https://img.shields.io/badge/Built%20with-dea584?style=for-the-square\&logo=rust\&logoColor=white)
+![Built with Rust](https://img.shields.io/badge/Built%20with-dea584?style=for-the-badge\&logo=rust\&logoColor=white)
  
 Made with Rust & ONNX Runtime
 
