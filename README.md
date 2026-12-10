@@ -19,10 +19,10 @@
 
 **全链路数据流**
 
-![输入字节](https://img.shields.io/badge/INPUT-bytes-2ea44f?style=for-the-square)
-![矫正](https://img.shields.io/badge/DOC-UVDoc%20矫正-007ec6?style=for-the-square)
-![检测识别](https://img.shields.io/badge/OCR-PP--OCRv6%20检测识别-e05d44?style=for-the-square)
-![结构化输出](https://img.shields.io/badge/OUTPUT-OcrResponse%20%2F%20JSON-6f42c1?style=for-the-square)
+![输入字节](https://img.shields.io/badge/INPUT-bytes-2ea44f?style=for-the-badge)
+![矫正](https://img.shields.io/badge/DOC-UVDoc%20矫正-007ec6?style=for-the-badge)
+![检测识别](https://img.shields.io/badge/OCR-PP--OCRv6%20检测识别-e05d44?style=for-the-badge)
+![结构化输出](https://img.shields.io/badge/OUTPUT-OcrResponse%20%2F%20JSON-6f42c1?style=for-the-badge)
 
 </div>
 
