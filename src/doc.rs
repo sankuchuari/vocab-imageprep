@@ -892,37 +892,6 @@ fn compute_quality_aware_output_size(orig_img: &RgbImage, raw_bytes_len: usize) 
     compute_target_output_size(orig_w, orig_h, adaptive_max_long)
 }
 
-/// 执行单次 ONNX Runtime 模型推理并直接转换输出张量为单通道灰度图（[`GrayImage`]）。
-///
-/// # 特性
-/// 直接消费 `try_extract_tensor::<f32>()` 返回的 `&[f32]` 张量切片进入 [`postprocess_to_gray`]，
-/// 省去整张输出特征图的 `Vec<f32>` 堆分配与全量拷贝。
-fn run_inference_to_gray(
-    session: &mut Session,
-    input_name: &str,
-    img: &RgbImage,
-    target_w: usize,
-    target_h: usize,
-) -> Result<GrayImage> {
-    let input_data = preprocess(img, target_w, target_h);
-    let input_tensor = Tensor::from_array(([1usize, 3, target_h, target_w], input_data))
-        .map_err(|e| anyhow!("构造输入张量失败: {e}"))?;
-
-    let outputs = session
-        .run(inputs![input_name => input_tensor])
-        .map_err(|e| anyhow!("ONNX 推理执行失败: {e}"))?;
-
-    let (shape, out_data) = outputs[0]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| anyhow!("提取输出张量失败: {e}"))?;
-
-    if shape.len() != 4 || shape[1] != 3 || shape[2] <= 0 || shape[3] <= 0 {
-        bail!("输出维度异常: {:?}", shape);
-    }
-
-    postprocess_to_gray(out_data, shape[3] as u32, shape[2] as u32)
-}
-
 /// 图像预处理：双线性三角滤波缩放至 `(target_w, target_h)`，并将 HWC `u8` 像素转换为 NCHW 布局 `[0.0, 1.0]` 归一化浮点数组。
 fn preprocess(img: &RgbImage, target_w: usize, target_h: usize) -> Vec<f32> {
     let resized = imageops::resize(img, target_w as u32, target_h as u32, FilterType::Triangle);
