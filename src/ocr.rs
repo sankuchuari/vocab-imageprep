@@ -316,22 +316,22 @@ fn replace_file_atomically(source: &Path, destination: &Path) -> std::io::Result
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileExW(
-            lpExistingFileName: *const u16,
-            lpNewFileName: *const u16,
-            dwFlags: u32,
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
         ) -> i32;
 
         fn CreateMutexW(
-            lpMutexAttributes: *const c_void,
-            bInitialOwner: i32,
-            lpName: *const u16,
+            lp_mutex_attributes: *const c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
         ) -> Handle;
 
-        fn WaitForSingleObject(hHandle: Handle, dwMilliseconds: u32) -> u32;
+        fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: u32) -> u32;
 
-        fn ReleaseMutex(hMutex: Handle) -> i32;
+        fn ReleaseMutex(h_mutex: Handle) -> i32;
 
-        fn CloseHandle(hObject: Handle) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
     }
 
     let source_wide: Vec<u16> = source
