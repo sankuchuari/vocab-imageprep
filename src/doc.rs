@@ -494,6 +494,25 @@ pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> 
     doc_main(&img_bytes)
 }
 
+/// 带字节上限的本地图像文件流式读取入口。
+///
+/// # 描述
+/// 供 `lib.rs` 与 `queue.rs` 统一输入路由复用，以 [`MAX_INPUT_IMAGE_BYTES`] 为上限流式读取文件内容，
+/// 在将完整文件读入内存前拦截超大文件或特殊无限流设备。
+///
+/// # 参数
+/// * `path` - 本地输入图片文件路径。
+///
+/// # 返回值
+/// 成功时返回图像原始编码字节向量。
+///
+/// # 错误
+/// 当文件打开失败或体积超过 [`MAX_INPUT_IMAGE_BYTES`] 时返回 [`anyhow::Error`]。
+pub(crate) fn read_image_file_bounded(path: &Path) -> Result<Vec<u8>> {
+    let file = fs::File::open(path).context("打开输入图片文件失败")?;
+    read_bounded(file, MAX_INPUT_IMAGE_BYTES)
+}
+
 /// 带字节上限的受控流式读取器。
 ///
 /// # 描述
