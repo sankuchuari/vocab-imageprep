@@ -488,9 +488,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
 /// # 错误
 /// 当文件打开失败、文件体积超过 [`MAX_INPUT_IMAGE_BYTES`] 或后续矫正推理失败时返回 [`anyhow::Error`]。
 pub fn doc_main_from_path<P: AsRef<Path>>(input_img_path: P) -> Result<Vec<u8>> {
-    let file = fs::File::open(input_img_path.as_ref()).context("打开输入图片文件失败")?;
-
-    let img_bytes = read_bounded(file, MAX_INPUT_IMAGE_BYTES)?;
+    let img_bytes = read_image_file_bounded(input_img_path.as_ref())?;
     doc_main(&img_bytes)
 }
 
