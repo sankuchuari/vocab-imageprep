@@ -607,51 +607,22 @@ pub fn scan_bytes_to_output(img_bytes: &[u8], is_color: bool) -> Result<Pipeline
 /// # 错误
 /// 当会话初始化失败、图像解码超限、模型推理失败或 BMP 编码异常时返回 [`anyhow::Error`]。
 pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
-    let session_mutex = get_or_init_session()?;
-    let mut guard = session_mutex.lock();
-    let input_name = guard.inputs()[0].name().to_string();
-
-    // 安全解码原图并计算尺寸（带解压炸弹限制）
     let orig_img = decode_image_safely(img_bytes)?;
-    let (orig_w, orig_h) = orig_img.dimensions();
+    let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
+    let is_portrait = orig_img.height() > orig_img.width();
 
-    if orig_w == 0 || orig_h == 0 {
-        bail!("输入图像尺寸无效（width={orig_w}, height={orig_h}）");
+    let (mut gray_img, out_w, out_h) =
+        run_uvdoc_with_postprocess(img_bytes, postprocess_to_gray)?;
+
+    // 若触发了 712x488 竖图回退（输出宽高对调），还原竖向朝向
+    if is_portrait && out_w < out_h && gray_img.width() > gray_img.height() {
+        gray_img = imageops::rotate270(&gray_img);
     }
 
-    let (opt_w, opt_h) = compute_optimal_size(orig_w, orig_h);
-    let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
-
-    // 执行推理并直接输出单通道灰度图（零拷贝消费输出张量切片，失败时记录原因并降级至 712x488）
-    let mut gray_img = match run_inference_to_gray(&mut guard, &input_name, &orig_img, opt_w, opt_h)
-    {
-        Ok(img) => img,
-        Err(primary_err) => {
-            eprintln!("警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理");
-            let is_portrait = orig_h > orig_w;
-            let working = if is_portrait {
-                imageops::rotate90(&orig_img)
-            } else {
-                orig_img
-            };
-            let mut rectified_gray =
-                run_inference_to_gray(&mut guard, &input_name, &working, 712, 488)?;
-            if is_portrait {
-                rectified_gray = imageops::rotate270(&rectified_gray);
-            }
-            rectified_gray
-        }
-    };
-
-    // 显式提前释放锁，后续纯 CPU 后处理不阻塞其他线程推理
-    drop(guard);
-
-    // 仅对单通道灰度图做缩放（计算量与内存开销仅为 RGB 的 1/3）
     if gray_img.dimensions() != (final_w, final_h) {
         gray_img = imageops::resize(&gray_img, final_w, final_h, FilterType::Triangle);
     }
 
-    // 温和 3x3 边缘锐化 + 单通道 L8 BMP 编码（喂给下游 OCR 的 ImageSource::Bytes）
     sharpen_and_encode_bmp(&gray_img)
 }
 
