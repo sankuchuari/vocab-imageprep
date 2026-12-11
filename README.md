@@ -260,7 +260,7 @@ fn main() -> Result<()> {
 
   // 等待后台队列真正执行完毕并收到 on_finished 回调后再退出（Debug 模式下首次冷启动适当放宽超时）
   let outcome = done_rx
-          .recv_timeout(Duration::from_secs(120))
+          .recv_timeout(Duration::from_secs(360))
           .map_err(|_| anyhow::anyhow!("等待推理完成超时"))??;
 
   assert!(matches!(outcome, PipelineOutput::Ocr(_)));
