@@ -28,6 +28,12 @@ use ort::{
 use parking_lot::Mutex;
 use crate::PipelineOutput;
 
+/// 推理前边缘镜像外扩比例（占原图短边的 4%，防止贴边文档在网格采样时被硬截断）。
+const EDGE_PAD_RATIO: f32 = 0.04;
+/// 推理前边缘镜像外扩的最小像素宽度下限。
+const EDGE_PAD_MIN_PX: u32 = 24;
+/// 推理前边缘镜像外扩的最大像素宽度上限。
+const EDGE_PAD_MAX_PX: u32 = 96;
 
 /// 编译期静态嵌入的 UVDoc 文档矫正模型权重字节流。
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
