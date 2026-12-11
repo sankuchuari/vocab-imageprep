@@ -18,15 +18,15 @@ pub mod doc;
 pub mod ocr;
 pub mod platform;
 mod queue;
-
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use anyhow::{Context, Result};
-
-pub use doc::{doc_main, doc_main_from_path};
-pub use ocr::{OcrResponse, TextBlock, ocr_main_structured, set_model_cache_dir};
+pub mod types;
+pub use ocr::set_model_cache_dir;
 pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskId, TaskObserver};
+pub use types::{OcrResponse, OutputMode, PipelineOutput, TextBlock};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+use anyhow::Result;
 
 /// 检查 `environment/` 目录下跨平台 ONNX Runtime 原生动态库是否完整，
 /// 若检测到任意核心产物缺失，则自动调用对应平台的部署脚本完成下载与提取。
