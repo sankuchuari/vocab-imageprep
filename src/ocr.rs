@@ -19,7 +19,7 @@ use rusto::{
     DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, PostDetectionOptions,
     PreDetectionOptions, RustO,
 };
-use serde::Serialize;
+use crate::{OcrResponse, TextBlock};
 
 /// OCR 入口单张输入图像允许的最大字节数（32 MB，防止超大载荷耗尽内存）。
 const MAX_OCR_INPUT_BYTES: usize = 32 * 1024 * 1024;
