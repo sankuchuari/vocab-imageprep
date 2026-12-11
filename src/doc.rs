@@ -17,11 +17,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use image::{
-    ColorType, GrayImage, ImageReader, Limits, RgbImage,
-    codecs::bmp::BmpEncoder,
-    imageops::{self, FilterType},
-};
+use image::{codecs::bmp::BmpEncoder, imageops::{self, FilterType}, ColorType, GrayImage, ImageEncoder, ImageReader, Limits, RgbImage};
+use image::codecs::png::PngEncoder;
 use ort::{
     environment::Environment,
     inputs,
@@ -29,6 +26,8 @@ use ort::{
     value::Tensor,
 };
 use parking_lot::Mutex;
+use crate::PipelineOutput;
+
 
 /// 编译期静态嵌入的 UVDoc 文档矫正模型权重字节流。
 const UVDOC_MODEL_BYTES: &[u8] = include_bytes!("../models/uvdoc.onnx");
