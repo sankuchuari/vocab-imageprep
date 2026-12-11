@@ -671,7 +671,7 @@ pub(crate) fn read_image_file_bounded(path: &Path) -> Result<Vec<u8>> {
 /// 则立即中止读取并返回错误，防止超大稀疏文件或特殊设备文件引发内存耗尽（OOM）。
 ///
 /// # 参数
-/// * `reader` - 实现了 [`std::io::Read`] 的输入流（如 [`fs::File`] 或 [`Cursor`]）。
+/// * `reader` - 实现了 [`Read`] 的输入流（如 [`fs::File`] 或 [`Cursor`]）。
 /// * `limit` - 允许读取的最大字节数上限。
 ///
 /// # 返回值
@@ -679,7 +679,7 @@ pub(crate) fn read_image_file_bounded(path: &Path) -> Result<Vec<u8>> {
 ///
 /// # 错误
 /// 当底层 I/O 读取异常或输入体积超过 `limit` 字节时返回 [`anyhow::Error`]。
-fn read_bounded<R: Read>(reader: R, limit: usize) -> anyhow::Result<Vec<u8>> {
+fn read_bounded<R: Read>(reader: R, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(limit.min(1024 * 1024));
     let max_read = limit as u64 + 1;
 
