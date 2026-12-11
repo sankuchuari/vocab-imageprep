@@ -136,27 +136,6 @@ fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
     Ok(OCR_INSTANCE.get_or_init(|| Mutex::new(ocr)))
 }
 
-/// 单个识别文本块的结构化输出模型。
-#[derive(Debug, Clone, Serialize)]
-pub struct TextBlock {
-    /// 识别出的单行文本内容。
-    pub text: String,
-    /// 文本识别置信度分数（范围 `0.0..=1.0`）。
-    pub confidence: f32,
-    /// 文本框四点顺时针坐标: `[(x1, y1), (x2, y2), (x3, y3), (x4, y4)]`。
-    pub box_points: [(f32, f32); 4],
-}
-
-/// OCR 识别接口最终序列化的顶层结构。
-#[derive(Debug, Clone, Serialize)]
-pub struct OcrResponse {
-    /// OCR 检测与识别阶段总耗时（毫秒）。
-    pub elapsed_ms: u128,
-    /// 按换行符拼接的完整识别文本。
-    pub full_text: String,
-    /// 检出的结构化文本框列表。
-    pub blocks: Vec<TextBlock>,
-}
 
 /// OCR 文本检测与识别结构化主入口。
 ///
