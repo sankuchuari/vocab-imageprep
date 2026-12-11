@@ -1,7 +1,7 @@
-//! 异步 OCR 推理调度与任务队列模块。
+//! 异步文档智能推理调度与任务队列模块。
 //!
 //! 提供有界后台单线程推理队列（[`InferenceQueue`]），支持任务的非阻塞提交、
-//! 协作式取消（[`CancelToken`]）以及基于观察者模式的细粒度进度与 Panic 隔离回调（[`TaskObserver`]）。
+//! 多模式输出调度（[`OutputMode`]）、协作式取消（[`CancelToken`]）以及基于观察者模式的细粒度进度与 Panic 隔离回调（[`TaskObserver`]）。
 
 use std::path::PathBuf;
 use std::sync::{
@@ -13,6 +13,7 @@ use std::thread;
 
 use anyhow::{Result, anyhow};
 
+use crate::types::{OutputMode, PipelineOutput};
 use crate::{doc, ocr};
 
 /// 全局唯一推理任务标识符。
@@ -27,11 +28,11 @@ pub enum ProcessStage {
     Queued,
     /// 正在初始化并预热底层推理引擎与模型权重。
     WarmingUp,
-    /// 正在执行文档曲面矫正与图像灰度增强（UVDoc）。
+    /// 正在执行文档曲面矫正与视觉后处理（UVDoc）。
     Rectifying,
     /// 正在执行文本行检测与字符识别（PP-OCRv6）。
     Recognizing,
-    /// 流水线全部执行完毕，已生成最终识别结果。
+    /// 流水线全部执行完毕，已生成最终输出结果。
     Completed,
     /// 任务在执行前或阶段切换时被外部主动取消。
     Cancelled,
@@ -91,14 +92,15 @@ pub trait TaskObserver: Send + 'static {
     ///
     /// # 参数
     /// * `task_id` - 当前任务 ID。
-    /// * `result` - 成功时返回序列化后的 JSON 字符串，失败或取消时返回对应错误。
-    fn on_finished(&mut self, task_id: TaskId, result: Result<String>);
+    /// * `result` - 成功时返回统一的 [`PipelineOutput`] 载荷，失败或取消时返回对应错误。
+    fn on_finished(&mut self, task_id: TaskId, result: Result<PipelineOutput>);
 }
 
 /// 封装在队列中流转的内部任务单元。
 struct QueuedJob {
     id: TaskId,
     input: ImageInput,
+    mode: OutputMode,
     cancel_token: CancelToken,
     observer: Box<dyn TaskObserver>,
 }
@@ -124,12 +126,6 @@ impl InferenceQueue {
     }
 
     /// 创建指定容量的有界同步通道并启动后台推理工作线程。
-    ///
-    /// # 参数
-    /// * `capacity` - 有界队列最大缓冲任务数。
-    ///
-    /// # Panics
-    /// 若操作系统拒绝创建后台线程（资源耗尽），将触发 panic。
     fn start_worker(capacity: usize) -> Self {
         let (tx, rx) = mpsc::sync_channel::<QueuedJob>(capacity);
 
@@ -190,14 +186,6 @@ impl InferenceQueue {
     }
 
     /// 安全触发观察者进度回调，捕获外部回调内部发生的 Panic，防止击穿后台工作线程。
-    ///
-    /// # 参数
-    /// * `job` - 当前正在执行的队列任务。
-    /// * `stage` - 流水线阶段标识。
-    /// * `progress` - 归一化进度值（`0.0..=1.0`）。
-    ///
-    /// # 返回值
-    /// 回调正常返回时返回 `Ok(())`；若观察者内部发生 Panic，返回包含错误描述的 `Err(String)`。
     fn notify_progress_safely(
         job: &mut QueuedJob,
         stage: ProcessStage,
@@ -207,29 +195,18 @@ impl InferenceQueue {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             job.observer.on_progress(id, stage, progress);
         }))
-        .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
+            .map_err(|_| format!("任务 #{id} 的 TaskObserver::on_progress 发生 Panic"))
     }
 
     /// 安全触发观察者完成/终止回调，隔离 `on_finished` 内部的潜在 Panic。
-    ///
-    /// # 参数
-    /// * `job` - 当前正在执行的队列任务。
-    /// * `result` - 传递给观察者的最终执行结果。
-    fn notify_finished_safely(job: &mut QueuedJob, result: Result<String>) {
+    fn notify_finished_safely(job: &mut QueuedJob, result: Result<PipelineOutput>) {
         let id = job.id;
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             job.observer.on_finished(id, result);
         }));
     }
 
-    /// 在后台工作线程中按顺序执行单个推理任务的完整流水线。
-    ///
-    /// # 执行流程
-    /// 取消检查 -> 入队进度派发 -> 引擎预热 -> 文档曲面矫正 -> 二次取消检查 -> OCR 文字识别。
-    ///
-    /// # 异常隔离契约
-    /// 所有对 [`TaskObserver::on_progress`] 与 [`TaskObserver::on_finished`] 的调用均通过 `catch_unwind` 包裹；
-    /// 若观察者进度回调发生 Panic，立即中止当前任务并尝试调用 `on_finished` 通知失败，绝不向外展开导致工作线程退出。
+    /// 在后台工作线程中按 `job.mode` 执行单个推理任务的完整流水线。
     fn execute_job(job: &mut QueuedJob) {
         macro_rules! report_progress {
             ($stage:expr, $progress:expr) => {
@@ -339,7 +316,7 @@ mod tests {
 
     struct TestObserver {
         stages: Arc<Mutex<Vec<ProcessStage>>>,
-        finished_tx: mpsc::Sender<Result<String>>,
+        finished_tx: mpsc::Sender<Result<PipelineOutput>>,
     }
 
     impl TaskObserver for TestObserver {
@@ -347,7 +324,7 @@ mod tests {
             self.stages.lock().push(stage);
         }
 
-        fn on_finished(&mut self, _task_id: TaskId, result: Result<String>) {
+        fn on_finished(&mut self, _task_id: TaskId, result: Result<PipelineOutput>) {
             let _ = self.finished_tx.send(result);
         }
     }
@@ -374,7 +351,7 @@ mod tests {
         };
 
         let (_id, token) = queue
-            .submit(ImageInput::Bytes(vec![1, 2, 3]), observer)
+            .submit(ImageInput::Bytes(vec![1, 2, 3]), OutputMode::Ocr, observer)
             .expect("提交任务应成功");
         token.cancel();
 
@@ -384,14 +361,17 @@ mod tests {
         assert!(res.is_err());
         assert!(rx.try_recv().is_err(), "on_finished 只能触发一次");
 
-        // 额外验证：先占位阻塞工作线程或使用已取消令牌，出队即秒退
         let (tx2, rx2) = mpsc::channel();
         let observer2 = TestObserver {
             stages: Arc::new(Mutex::new(Vec::new())),
             finished_tx: tx2,
         };
         let (_id2, token2) = queue
-            .submit(ImageInput::Bytes(vec![1, 2, 3]), observer2)
+            .submit(
+                ImageInput::Bytes(vec![1, 2, 3]),
+                OutputMode::ScanImage { is_color: true },
+                observer2,
+            )
             .expect("提交第二个任务应成功");
         token2.cancel();
         let res2 = rx2
@@ -400,19 +380,6 @@ mod tests {
         assert!(res2.is_err());
     }
 
-    /// 安全测试：验证 TaskObserver 回调发生 Panic 时不会直接向外传播。
-    ///
-    /// 漏洞背景：
-    /// 当前 execute_job 直接调用外部实现的 on_progress，
-    /// 没有使用 Panic 隔离机制。
-    ///
-    /// 攻击场景：
-    /// 外部观察者在进度回调中主动 panic!()。
-    ///
-    /// 预期行为：
-    /// 1. execute_job 不应因为观察者 Panic 而直接展开退出。
-    /// 2. 应尽可能调用 on_finished 通知任务失败。
-    /// 3. 不应让单个观察者的异常破坏后台任务调度。
     #[test]
     fn test_observer_panic_does_not_escape_job_execution() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -427,7 +394,7 @@ mod tests {
                 panic!("模拟恶意或异常 TaskObserver 回调");
             }
 
-            fn on_finished(&mut self, _task_id: TaskId, _result: Result<String>) {
+            fn on_finished(&mut self, _task_id: TaskId, _result: Result<PipelineOutput>) {
                 self.finished.store(true, Ordering::SeqCst);
             }
         }
@@ -437,19 +404,18 @@ mod tests {
         let mut job = QueuedJob {
             id: 999,
             input: ImageInput::Bytes(vec![1, 2, 3]),
+            mode: OutputMode::Ocr,
             cancel_token: CancelToken::new(),
             observer: Box::new(PanicObserver {
                 finished: finished.clone(),
             }),
         };
 
-        // 捕获任务执行过程中未处理的 Panic。
         let execution = catch_unwind(AssertUnwindSafe(|| {
             InferenceQueue::execute_job(&mut job);
         }));
 
         assert!(execution.is_ok(), "观察者 Panic 不应直接逃逸任务执行函数");
-
         assert!(
             finished.load(Ordering::SeqCst),
             "观察者回调异常后仍应尽可能收到 on_finished 通知"
