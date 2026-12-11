@@ -20,14 +20,14 @@ pub mod ocr;
 pub mod platform;
 mod queue;
 pub mod types;
+use anyhow::Result;
 pub use ocr::set_model_cache_dir;
 pub use queue::{CancelToken, ImageInput, InferenceQueue, ProcessStage, TaskId, TaskObserver};
-pub use types::{OcrResponse, OutputMode, PipelineOutput, TextBlock};
 use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use anyhow::Result;
+pub use types::{OcrResponse, OutputMode, PipelineOutput, TextBlock};
 
 /// 检查 `environment/` 目录下跨平台 ONNX Runtime 原生动态库是否完整，
 /// 若检测到任意核心产物缺失，则自动调用对应平台的部署脚本完成下载与提取。
@@ -212,4 +212,3 @@ pub fn run_pipeline(input: ImageInput, mode: OutputMode) -> Result<PipelineOutpu
         }
     }
 }
-

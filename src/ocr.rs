@@ -13,13 +13,13 @@ use std::{
     sync::OnceLock,
 };
 
+use crate::{OcrResponse, TextBlock};
 use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
 use rusto::{
     DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, PostDetectionOptions,
     PreDetectionOptions, RustO,
 };
-use crate::{OcrResponse, TextBlock};
 
 /// OCR 入口单张输入图像允许的最大字节数（32 MB，防止超大载荷耗尽内存）。
 const MAX_OCR_INPUT_BYTES: usize = 32 * 1024 * 1024;
@@ -135,7 +135,6 @@ fn get_or_init_ocr() -> Result<&'static Mutex<RustO>> {
 
     Ok(OCR_INSTANCE.get_or_init(|| Mutex::new(ocr)))
 }
-
 
 /// OCR 文本检测与识别结构化主入口。
 ///

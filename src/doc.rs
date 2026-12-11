@@ -16,9 +16,14 @@ use std::{
     sync::OnceLock,
 };
 
+use crate::PipelineOutput;
 use anyhow::{Context, Result, anyhow, bail};
-use image::{codecs::bmp::BmpEncoder, imageops::{self, FilterType}, ColorType, GrayImage, ImageEncoder, ImageReader, Limits, RgbImage};
 use image::codecs::png::PngEncoder;
+use image::{
+    ColorType, GrayImage, ImageEncoder, ImageReader, Limits, RgbImage,
+    codecs::bmp::BmpEncoder,
+    imageops::{self, FilterType},
+};
 use ort::{
     environment::Environment,
     inputs,
@@ -26,7 +31,6 @@ use ort::{
     value::Tensor,
 };
 use parking_lot::Mutex;
-use crate::PipelineOutput;
 
 /// 推理前边缘镜像外扩比例（占原图短边的 4%，防止贴边文档在网格采样时被硬截断）。
 const EDGE_PAD_RATIO: f32 = 0.04;
@@ -611,8 +615,7 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
     let (final_w, final_h) = compute_quality_aware_output_size(&orig_img, img_bytes.len());
     let is_portrait = orig_img.height() > orig_img.width();
 
-    let (mut gray_img, out_w, out_h) =
-        run_uvdoc_with_postprocess(img_bytes, postprocess_to_gray)?;
+    let (mut gray_img, out_w, out_h) = run_uvdoc_with_postprocess(img_bytes, postprocess_to_gray)?;
 
     // 若触发了 712x488 竖图回退（输出宽高对调），还原竖向朝向
     if is_portrait && out_w < out_h && gray_img.width() > gray_img.height() {
@@ -911,10 +914,7 @@ fn preprocess(img: &RgbImage, target_w: usize, target_h: usize) -> Vec<f32> {
 
 /// 内部通用推理执行器：完成解码、动态尺寸 UVDoc 推理（含 712x488 竖图旋正回退）、
 /// 全通道 NaN/Inf 校验，并在持锁期间直接消费输出张量切片执行传入的后处理闭包 `postprocess_fn`。
-fn run_uvdoc_with_postprocess<T, F>(
-    img_bytes: &[u8],
-    postprocess_fn: F,
-) -> Result<(T, u32, u32)>
+fn run_uvdoc_with_postprocess<T, F>(img_bytes: &[u8], postprocess_fn: F) -> Result<(T, u32, u32)>
 where
     F: Fn(&[f32], u32, u32) -> Result<T>,
 {
@@ -940,7 +940,7 @@ where
                           cur_pad: u32,
                           w: usize,
                           h: usize|
-                          -> Result<(T, u32, u32)> {
+     -> Result<(T, u32, u32)> {
         let input_data = preprocess(working_img, w, h);
         let input_tensor = Tensor::from_array(([1usize, 3, h, w], input_data))
             .map_err(|e| anyhow!("构造输入张量失败: {e}"))?;
@@ -996,7 +996,6 @@ where
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
