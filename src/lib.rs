@@ -180,77 +180,35 @@ pub fn warmup() -> Result<()> {
     })
 }
 
-/// `rlib` 文件路径原生结构化主入口（端到端文档矫正与 OCR 识别）。
+/// 统一文档智能处理同步入口。
 ///
 /// # 描述
-/// 接收本地拍摄的图片文件路径，依次执行有界文件读取、文档几何矫正、灰度曝光增强、边缘锐化与 OCR 文字识别，
-/// 直接返回结构化的 [`OcrResponse`]，免去 Rust 调用方二次反序列化 JSON 的开销。
+/// 接收任意 [`ImageInput`] 数据源（本地文件路径或内存图像字节流），根据 [`OutputMode`] 调度对应后处理分支，
+/// 并返回强类型的 [`PipelineOutput`] 枚举载荷。
 ///
 /// # 参数
-/// * `image_path` - 输入图片文件的本地路径（支持 JPG / PNG / BMP 等常见格式）。
+/// * `input` - 待处理的图像输入源（[`ImageInput::Path`] 或 [`ImageInput::Bytes`]）。
+/// * `mode` - 期望输出模式（[`OutputMode::ScanImage`]、[`OutputMode::ElementLayers`] 或 [`OutputMode::Ocr`]）。
 ///
 /// # 返回值
-/// 成功时返回包含识别耗时、全文与文本框坐标列表的 [`OcrResponse`]。
+/// 成功时返回与 `mode` 对应的 [`PipelineOutput`] 变体。
 ///
 /// # 错误
-/// 当文件打开失败、文件体积超过限制、图像解码异常或任意推理引擎失败时返回 [`anyhow::Error`]。
-pub fn process_image<P: AsRef<Path>>(image_path: P) -> Result<OcrResponse> {
-    let processed_img_bytes = doc_main_from_path(image_path)?;
-    ocr::ocr_main_structured(processed_img_bytes)
+/// 当输入文件读取超限、图像解码失败、模型推理异常或所选模式尚未实现时返回 [`anyhow::Error`]。
+pub fn run_pipeline(input: ImageInput, mode: OutputMode) -> Result<PipelineOutput> {
+    let bytes = match input {
+        ImageInput::Path(path) => doc::read_image_file_bounded(&path)?,
+        ImageInput::Bytes(buf) => buf,
+    };
+
+    match mode {
+        OutputMode::ScanImage { is_color } => doc::scan_bytes_to_output(&bytes, is_color),
+        OutputMode::ElementLayers => todo!("下一步实现连通域元素图层提取"),
+        OutputMode::Ocr => {
+            let processed_img_bytes = doc::doc_main(&bytes)?;
+            let ocr_resp = ocr::ocr_main_structured(processed_img_bytes)?;
+            Ok(PipelineOutput::Ocr(ocr_resp))
+        }
+    }
 }
 
-/// `rlib` 内存字节流原生结构化主入口（端到端文档矫正与 OCR 识别）。
-///
-/// # 描述
-/// 直接接收内存中的原始图片字节流（如 JPG / PNG），完成文档矫正与预处理后送入 OCR，
-/// 直接返回结构化的 [`OcrResponse`]。
-///
-/// # 参数
-/// * `img_bytes` - 原始编码图像字节切片。
-///
-/// # 返回值
-/// 成功时返回包含识别耗时、全文与文本框坐标列表的 [`OcrResponse`]。
-///
-/// # 错误
-/// 当输入体积超限、解码分辨率超限或任意推理引擎失败时返回 [`anyhow::Error`]。
-pub fn process_bytes(img_bytes: &[u8]) -> Result<OcrResponse> {
-    let processed_img_bytes = doc::doc_main(img_bytes)?;
-    ocr::ocr_main_structured(processed_img_bytes)
-}
-
-/// `rlib` 文件路径主入口（端到端文档矫正与 OCR 识别，返回 JSON 字符串）。
-///
-/// # 描述
-/// 内部委托 [`process_image`] 完成端到端推理并将结果序列化为 JSON 字符串，
-/// 适合跨语言 FFI 胶水层、CLI 工具或无需直接操作 Rust 结构体的调用场景。
-///
-/// # 参数
-/// * `image_path` - 输入图片文件的本地路径。
-///
-/// # 返回值
-/// 成功时返回符合 [`OcrResponse`] 结构的 JSON 字符串。
-///
-/// # 错误
-/// 当图像处理、OCR 推理或 JSON 序列化失败时返回 [`anyhow::Error`]。
-pub fn process_image_to_json<P: AsRef<Path>>(image_path: P) -> Result<String> {
-    let response = process_image(image_path)?;
-    serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")
-}
-
-/// `rlib` 内存字节流主入口（端到端文档矫正与 OCR 识别，返回 JSON 字符串）。
-///
-/// # 描述
-/// 内部委托 [`process_bytes`] 完成全链路纯内存推理，并将结果序列化为 JSON 字符串。
-///
-/// # 参数
-/// * `img_bytes` - 原始编码图像字节切片。
-///
-/// # 返回值
-/// 成功时返回符合 [`OcrResponse`] 结构的 JSON 字符串。
-///
-/// # 错误
-/// 当图像处理、OCR 推理或 JSON 序列化失败时返回 [`anyhow::Error`]。
-pub fn process_bytes_to_json(img_bytes: &[u8]) -> Result<String> {
-    let response = process_bytes(img_bytes)?;
-    serde_json::to_string(&response).context("序列化 OcrResponse 为 JSON 失败")
-}
