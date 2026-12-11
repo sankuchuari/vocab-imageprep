@@ -4,10 +4,10 @@
 
 # vocab-imageprep
 
-**基于 Rust 构建的跨平台端到端文档曲面矫正与 OCR 文字识别引擎库（`rlib`）**
+**基于 Rust 构建的跨平台端到端文档曲面矫正、视觉扫描与 OCR 文字识别引擎库（`rlib`）**
 
 整合 **UVDoc**（基于 ONNX Runtime 的文档几何矫正与曝光增强）与 **PP-OCRv6**（基于 RustO / RTen 的文本检测与识别），
-全链路纯内存字节流流转（单通道 L8 无压缩 BMP），支持桌面端与移动端多线程安全调用。
+支持通过统一的 `run_pipeline` 与 `OutputMode` 流水线按需导出 **高清扫描件（RGB / L8 PNG）**、**独立视觉元素图层** 与 **结构化 OCR 识别结果（`OcrResponse`）**，全链路纯内存字节流流转，支持桌面端与移动端多线程安全调用。
 
 ![Rust](https://img.shields.io/badge/Rust-1.85%2B-dea584?style=for-the-badge\&logo=rust\&logoColor=white)
 ![Platforms](https://img.shields.io/badge/Platform-macOS%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Android-blue?style=for-the-badge\&logo=linux\&logoColor=white)
@@ -19,10 +19,10 @@
 
 **全链路数据流**
 
-![输入字节](https://img.shields.io/badge/INPUT-bytes-2ea44f?style=for-the-badge)
-![矫正](https://img.shields.io/badge/DOC-UVDoc%20矫正-007ec6?style=for-the-badge)
-![检测识别](https://img.shields.io/badge/OCR-PP--OCRv6%20检测识别-e05d44?style=for-the-badge)
-![结构化输出](https://img.shields.io/badge/OUTPUT-OcrResponse%20%2F%20JSON-6f42c1?style=for-the-badge)
+![输入源](https://img.shields.io/badge/INPUT-Path%20%2F%20Bytes-2ea44f?style=for-the-badge)
+![矫正](https://img.shields.io/badge/DOC-UVDoc%20边缘镜像防截断矫正-007ec6?style=for-the-badge)
+![模式分流](https://img.shields.io/badge/MODE-ScanImage%20%7C%20ElementLayers%20%7C%20Ocr-e05d44?style=for-the-badge)
+![统一输出](https://img.shields.io/badge/OUTPUT-PipelineOutput-6f42c1?style=for-the-badge)
 
 </div>
 
@@ -47,49 +47,51 @@
 
 ```mermaid
 flowchart LR
-    subgraph Input["📥 输入层 (ImageInput)"]
-        A1["文件路径 / 内存字节流"]
-    end
+  subgraph Input["📥 输入层 (ImageInput)"]
+    A1["ImageInput::Path / Bytes"]
+    A2["OutputMode 模式控制"]
+  end
 
-    subgraph Queue["⚙️ 并发调度层 (InferenceQueue)"]
-        B1["有界同步队列 (cap=32)"]
-        B2["CancelToken 协作式取消"]
-    end
+  subgraph Queue["⚙️ 并发调度层 (InferenceQueue)"]
+    B1["有界同步队列 (cap=32)"]
+    B2["CancelToken 协作式取消"]
+  end
 
-    subgraph DocEngine["📐 DOC 曲面矫正引擎 (ONNX Runtime)"]
-        C1["安全解码 & 抗解压炸弹校验"]
-        C2["UVDoc 推理 (GPU 优先 / CPU 回退)"]
-        C3["单通道 L8 灰度增强 & 3x3 锐化"]
-        C4["无压缩 BMP 内存字节流"]
-    end
+  subgraph DocEngine["📐 DOC 曲面矫正引擎 (ONNX Runtime)"]
+    C1["安全解码 & 抗解压炸弹校验"]
+    C2["四边镜像外扩 & UVDoc 推理 (GPU 优先 / CPU 回退)"]
+  end
 
-    subgraph OcrEngine["🔍 OCR 文字识别引擎 (RustO / RTen)"]
-        D1["PP-OCRv6 DBNet 文本检测"]
-        D2["PP-OCRv6 CRNN 文本识别"]
-    end
+  subgraph Branch["🔀 多模式后处理分流"]
+    D1["ScanImage：高清 RGB / L8 PNG 编码"]
+    D2["ElementLayers：连通域元素图层提取"]
+    D3["Ocr：L8 灰度锐化 BMP → PP-OCRv6 识别"]
+  end
 
-    subgraph Output["📤 输出层"]
-        E1["OcrResponse 结构体"]
-        E2["序列化 JSON 字符串"]
-    end
+  subgraph Output["📤 统一输出层 (PipelineOutput)"]
+    E1["PipelineOutput::ScanImage"]
+    E2["PipelineOutput::ElementLayers"]
+    E3["PipelineOutput::Ocr(OcrResponse)"]
+  end
 
-    A1 --> B1
-    B2 -. 随时中断 .-> B1
-    B1 --> C1 --> C2 --> C3 --> C4
-    C4 -- "零磁盘 I/O 内存直传" --> D1 --> D2
-    D2 --> E1 & E2
+  A1 & A2 --> B1
+  B2 -. 随时中断 .-> B1
+  B1 --> C1 --> C2
+  C2 --> D1 --> E1
+  C2 --> D2 --> E2
+  C2 -- "零磁盘 I/O 内存直传" --> D3 --> E3
 ```
 
 ---
 
 ## 🎯 核心特性
 
-|                                             徽章                                             | 特性                         | 说明                                                                                                                                                                                  |
-| :------------------------------------------------------------------------------------------: | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|  ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-badge)   | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                          |
-|  ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-badge)   | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。 |
-| ![Concurrency](https://img.shields.io/badge/Concurrency-有界队列-e05d44?style=for-the-badge) | **高并发与安全防护**         | 全局单例懒加载 + 细粒度互斥锁控制；内置图像解压炸弹（Decompression Bomb）分辨率与内存上限保护；提供有界后台异步推理队列（`InferenceQueue`）与协作式取消（`CancelToken`）。            |
-|       ![Export](https://img.shields.io/badge/Export-双模式-6f42c1?style=for-the-badge)       | **双模式结果导出**           | 支持零反序列化开销的结构化 `OcrResponse` 输出，也提供序列化 JSON 字符串入口，适配纯 Rust 调用方与 FFI / 跨语言接口。                                                                  |
+|                                             徽章                                             | 特性                         | 说明                                                                                                                                                                                                                             |
+|:--------------------------------------------------------------------------------------------:|------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+|  ![Zero-Dep](https://img.shields.io/badge/Zero--Dep-编译期内嵌-2ea44f?style=for-the-badge)   | **零外置权重依赖**           | 通过 `include_bytes!` 在编译期将 `uvdoc.onnx` 与 `ppocrv6` 模型/字典静态打入产物，运行时免拉取、免分发权重。                                                                                                                     |
+|  ![Accelerate](https://img.shields.io/badge/HW--Accel-平滑回退-007ec6?style=for-the-badge)   | **跨平台硬件加速与平滑回退** | 自动挂载 CoreML（macOS / iOS）、DirectML / CUDA（Windows）、CUDA / ROCm（Linux 动态加载）、NNAPI / XNNPACK（Android）；任何驱动或加载异常均平滑回退至 CPU，绝不因加速失败而中断推理。                                            |
+| ![Concurrency](https://img.shields.io/badge/Concurrency-有界队列-e05d44?style=for-the-badge) | **高并发与安全防护**         | 全局单例懒加载 + 细粒度互斥锁控制；内置图像解压炸弹（Decompression Bomb）分辨率与内存上限保护；提供有界后台异步推理队列（`InferenceQueue`）与协作式取消（`CancelToken`）。                                                       |
+|       ![Export](https://img.shields.io/badge/Export-多模式-6f42c1?style=for-the-badge)       | **多模式标准结果导出**       | 通过统一的 `run_pipeline` 与 `PipelineOutput` 枚举按需导出高清扫描件（`ScanImage`）、独立视觉元素图层（`ElementLayers`）或零反序列化开销的结构化 `OcrResponse`（支持直接序列化为 JSON），适配纯 Rust 调用方与 FFI / 跨语言接口。 |
 
 ## 🧪 跨平台持续集成与回归测试
 
@@ -141,14 +143,16 @@ CI 状态以页面顶部的 **Cross-platform CI** 徽章及 [GitHub Actions 工�
 
 ## 🚀 快速上手
 
-### 方式一 · 同步调用（结构化输出与 JSON 输出）
+### 方式一 · 同步调用（`run_pipeline` 多模式统一入口）
 
 > **建议**：在应用启动阶段的后台线程中先调用 `warmup()` 完成模型预热，消除首张图片的冷启动延迟。
 
 ```rust
 use anyhow::Result;
 use std::path::PathBuf;
-use vocab_imageprep::{process_bytes_to_json, process_image, warmup};
+use vocab_imageprep::{
+  run_pipeline, warmup, ImageInput, OutputMode, PipelineOutput,
+};
 
 fn main() -> Result<()> {
   // 使用 Cargo 提供的项目根目录，避免 doctest 工作目录不同导致找不到图片。
@@ -165,19 +169,24 @@ fn main() -> Result<()> {
   warmup()?;
 
   // 2. 方式 A：传入本地文件路径，获取结构化 OcrResponse。
-  let resp = process_image(&sample_image)?;
+  match run_pipeline(ImageInput::Path(sample_image.clone()), OutputMode::Ocr)? {
+    PipelineOutput::Ocr(resp) => {
+      println!("耗时: {} ms\n识别全文:\n{}", resp.elapsed_ms, resp.full_text);
+    }
+    _ => unreachable!(),
+  }
 
-  println!(
-    "耗时: {} ms\n识别全文:\n{}",
-    resp.elapsed_ms,
-    resp.full_text
-  );
-
-  // 3. 方式 B：传入内存字节流，获取 JSON 字符串。
+  // 3. 方式 B：传入内存字节流，导出高清彩色扫描件 PNG。
   let img_bytes = std::fs::read(&sample_image)?;
-  let json_str = process_bytes_to_json(&img_bytes)?;
-
-  println!("JSON 结果: {json_str}");
+  match run_pipeline(
+    ImageInput::Bytes(img_bytes),
+    OutputMode::ScanImage { is_color: true },
+  )? {
+    PipelineOutput::ScanImage { width, height, png_bytes, .. } => {
+      println!("扫描件尺寸: {}x{}, PNG 字节数: {}", width, height, png_bytes.len());
+    }
+    _ => unreachable!(),
+  }
 
   Ok(())
 }
@@ -190,14 +199,16 @@ fn main() -> Result<()> {
 ```rust
 use anyhow::Result;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 use vocab_imageprep::{
-  ImageInput,
-  InferenceQueue,
-  ProcessStage,
+  ImageInput, InferenceQueue, OutputMode, PipelineOutput, ProcessStage,
   TaskObserver,
 };
 
-struct MyObserver;
+struct MyObserver {
+  done_tx: mpsc::Sender<Result<PipelineOutput>>,
+}
 
 impl TaskObserver for MyObserver {
   fn on_progress(
@@ -215,12 +226,16 @@ impl TaskObserver for MyObserver {
   fn on_finished(
     &mut self,
     task_id: u64,
-    result: Result<String>,
+    result: Result<PipelineOutput>,
   ) {
-    match result {
-      Ok(json) => println!("[Task #{task_id}] 完成: {json}"),
+    match &result {
+      Ok(PipelineOutput::Ocr(resp)) => {
+        println!("[Task #{task_id}] 完成，共 {} 个文本块", resp.blocks.len());
+      }
+      Ok(other) => println!("[Task #{task_id}] 完成: {other:?}"),
       Err(err) => eprintln!("[Task #{task_id}] 失败: {err:#}"),
     }
+    let _ = self.done_tx.send(result);
   }
 }
 
@@ -235,15 +250,20 @@ fn main() -> Result<()> {
     );
 
   let img_bytes = std::fs::read(sample_image)?;
+  let (done_tx, done_rx) = mpsc::channel();
 
-  let (_task_id, _cancel_token) =
-          InferenceQueue::global().submit(
-            ImageInput::Bytes(img_bytes),
-            MyObserver,
-          )?;
+  let (_task_id, _cancel_token) = InferenceQueue::global().submit(
+    ImageInput::Bytes(img_bytes),
+    OutputMode::Ocr,
+    MyObserver { done_tx },
+  )?;
 
-  // 实际应用中应由 UI 或任务管理器维持程序生命周期，
-  // 等待 observer 收到完成回调后再退出。
+  // 等待后台队列真正执行完毕并收到 on_finished 回调后再退出（Debug 模式下首次冷启动适当放宽超时）
+  let outcome = done_rx
+          .recv_timeout(Duration::from_secs(120))
+          .map_err(|_| anyhow::anyhow!("等待推理完成超时"))??;
+
+  assert!(matches!(outcome, PipelineOutput::Ocr(_)));
   Ok(())
 }
 ```
@@ -385,17 +405,16 @@ cargo doc --no-deps --document-private-items --open
 | 2. 独立视觉元素提取 | • 文本行检测与 OCR 字符识别 • 白底手绘/平面构成图的自适应去底与连通域元素提取（输出独立元素裁剪框 + RGBA 图层数据） | • 不内置 .psd / .docx / .xlsx / .pptx / .apkg 等具体文件格式的二进制或 XML 封装器 |
 | 3. 标准数据契约输出 | • 仅输出与业务完全解耦的纯 Rust 结构体、原始像素缓冲与标准 JSON                                                     | • 不耦合背单词复习算法、作业批改规则或文件系统归档命名逻辑                        |
 
-### 三大标准化数据输出接口（规划）
+### 三大标准化数据输出接口（`OutputMode` / `PipelineOutput`）
 
-在复用现有 `ImageInput`、硬件加速矩阵与 `InferenceQueue` 有界异步调度底座的前提下，`v4.0` 将提供三个正交的标准数据出口，供下游上层应用或格式插件自由组装：
+在复用现有 `ImageInput`、硬件加速矩阵与 `InferenceQueue` 有界异步调度底座的前提下，`v4.0` 通过统一的 `OutputMode` 调度三个正交的标准数据出口（`PipelineOutput`），供下游上层应用或格式插件自由组装：
 
-1. **高清视觉扫描接口（`ProcessedImage`）**
-  - 保留 UVDoc 矫正后的全分辨率彩色（RGB）或高精细度黑白（L8）像素数据，满足设计手稿、色彩构成作业与高清电子存档的无损图像获取需求，不再局限于低分辨率 OCR 预处理图。
-2. **独立元素图层提取接口（`ElementLayers`）**
+1. **高清视觉扫描接口（`PipelineOutput::ScanImage` · 已落地）**
+  - 结合推理前边缘镜像外扩防截断技术，保留 UVDoc 矫正后的全分辨率彩色（RGB）或高精细度黑白（L8）无损 PNG 字节流，满足设计手稿、色彩构成作业与高清电子存档的图像获取需求。
+2. **独立元素图层提取接口（`PipelineOutput::ElementLayers` · 开发中）**
   - 针对白底线稿、手绘草图与平面构成素材，提供自适应纸底去背景与连通域边界提取，直接输出每个独立图形的紧凑包围盒坐标与带透明通道（RGBA）的像素切片，方便下游无缝封装为 `.psd` 分层文档或 `.svg` 矢量素材。
-3. **结构化版面与语义中间表示（`DocumentIr` / JSON）**
-  - 在现有 `OcrResponse` 文本框坐标基础上，扩展段落层级与表格行/列/单元格拓扑关系输出，作为下游构建 `.docx`、`.xlsx`、`.md` 或 Anki 单词卡的唯一标准事实来源（Single Source of Truth）。
-
+3. **结构化版面与语义中间表示（`PipelineOutput::Ocr` / `OcrResponse`）**
+  - 在现有 `OcrResponse` 文本框坐标与全文识别结果基础上，持续扩展段落层级与版面拓扑关系输出，作为下游构建 `.docx`、`.xlsx`、`.md` 或 Anki 单词卡的唯一标准事实来源（Single Source of Truth）。
 ---
 
 ## 📄 许可证
