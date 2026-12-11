@@ -250,28 +250,30 @@ impl InferenceQueue {
         // 任务已成功入队并进入调度（进度 5%）
         report_progress!(ProcessStage::Queued, 0.05);
 
-        // 阶段 1：预热推理引擎（进度 15%，稳态下命中无锁快路径零线程开销）
+        // 阶段 1：预热推理引擎（进度 15%，按需预热对应引擎）
         report_progress!(ProcessStage::WarmingUp, 0.15);
-        if let Err(e) = crate::warmup() {
+        let warmup_res = match job.mode {
+            OutputMode::Ocr => crate::warmup(),
+            OutputMode::ScanImage { .. } | OutputMode::ElementLayers => doc::warmup(),
+        };
+        if let Err(e) = warmup_res {
             Self::notify_finished_safely(job, Err(e));
             return;
         }
 
-        // 预热完成后检查取消状态，避免进入耗时的图像处理阶段
+        // 预热完成后检查取消状态
         if job.cancel_token.is_cancelled() {
             report_progress!(ProcessStage::Cancelled, 0.15);
             Self::notify_finished_safely(job, Err(anyhow!("任务已取消")));
             return;
         }
 
-        // 阶段 2：文档曲面矫正与灰度增强（UVDoc，进度 35%）
-        report_progress!(ProcessStage::Rectifying, 0.35);
-        let bmp_bytes = match &job.input {
-            ImageInput::Path(p) => doc::doc_main_from_path(p),
-            ImageInput::Bytes(b) => doc::doc_main(b),
+        // 阶段 1.5：安全读取输入字节流
+        let raw_bytes = match &job.input {
+            ImageInput::Path(p) => doc::read_image_file_bounded(p),
+            ImageInput::Bytes(b) => Ok(b.clone()),
         };
-
-        let bmp_bytes = match bmp_bytes {
+        let raw_bytes = match raw_bytes {
             Ok(bytes) => bytes,
             Err(e) => {
                 Self::notify_finished_safely(job, Err(e));
@@ -279,22 +281,50 @@ impl InferenceQueue {
             }
         };
 
-        // 阶段 2.5：高耗时 OCR 推理前的二次取消检查（进度 65%）
-        if job.cancel_token.is_cancelled() {
-            report_progress!(ProcessStage::Cancelled, 0.65);
-            Self::notify_finished_safely(job, Err(anyhow!("任务已取消")));
-            return;
-        }
+        // 阶段 2：文档曲面矫正与分支分发（UVDoc，进度 35%）
+        report_progress!(ProcessStage::Rectifying, 0.35);
 
-        // 阶段 3：文字检测与识别（PP-OCRv6，进度 70% -> 100%）
-        report_progress!(ProcessStage::Recognizing, 0.70);
-        match ocr::ocr_main(bmp_bytes) {
-            Ok(json) => {
-                report_progress!(ProcessStage::Completed, 1.0);
-                Self::notify_finished_safely(job, Ok(json));
+        match job.mode {
+            OutputMode::ScanImage { is_color } => {
+                match doc::scan_bytes_to_output(&raw_bytes, is_color) {
+                    Ok(output) => {
+                        report_progress!(ProcessStage::Completed, 1.0);
+                        Self::notify_finished_safely(job, Ok(output));
+                    }
+                    Err(e) => Self::notify_finished_safely(job, Err(e)),
+                }
             }
-            Err(e) => {
-                Self::notify_finished_safely(job, Err(e));
+            OutputMode::ElementLayers => {
+                Self::notify_finished_safely(
+                    job,
+                    Err(anyhow!("ElementLayers 元素图层提取功能即将推出")),
+                );
+            }
+            OutputMode::Ocr => {
+                let bmp_bytes = match doc::doc_main(&raw_bytes) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        Self::notify_finished_safely(job, Err(e));
+                        return;
+                    }
+                };
+
+                // 阶段 2.5：高耗时 OCR 推理前的二次取消检查（进度 65%）
+                if job.cancel_token.is_cancelled() {
+                    report_progress!(ProcessStage::Cancelled, 0.65);
+                    Self::notify_finished_safely(job, Err(anyhow!("任务已取消")));
+                    return;
+                }
+
+                // 阶段 3：文字检测与识别（PP-OCRv6，进度 70% -> 100%）
+                report_progress!(ProcessStage::Recognizing, 0.70);
+                match ocr::ocr_main_structured(bmp_bytes) {
+                    Ok(resp) => {
+                        report_progress!(ProcessStage::Completed, 1.0);
+                        Self::notify_finished_safely(job, Ok(PipelineOutput::Ocr(resp)));
+                    }
+                    Err(e) => Self::notify_finished_safely(job, Err(e)),
+                }
             }
         }
     }
