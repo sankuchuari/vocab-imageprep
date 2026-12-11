@@ -1,4 +1,4 @@
-//! 端到端文档图像矫正与 OCR 文字识别引擎入口（`rlib`，版本 `3.5.0`）。
+//! 端到端文档图像矫正与 OCR 文字识别引擎入口（`rlib`）。
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/sankuchuari/vocab-imageprep/main/assets/logo.png"
 )]
@@ -9,11 +9,12 @@
 //!
 //! # 架构概览
 //! 集成基于 ONNX Runtime 的文档曲面矫正引擎（[`doc`] / UVDoc）与基于 RTen 的轻量级文字识别引擎（[`ocr`] / PP-OCRv6），
-//! 全链路采用单通道 L8 无压缩 BMP 内存零落盘流转，提供：
-//! - **同步结构化与 JSON 双模式接口**：[`process_image`]、[`process_bytes`]、[`process_image_to_json`]、[`process_bytes_to_json`]。
+//! 提供：
+//! - **同步多模式统一流水线入口**：[`run_pipeline`] 配合 [`ImageInput`] 与 [`OutputMode`]，按需输出高清扫描件（[`PipelineOutput::ScanImage`]）、
+//!   元素图层（[`PipelineOutput::ElementLayers`]）或结构化 OCR 文本（[`PipelineOutput::Ocr`]）。
 //! - **有界后台异步推理队列**：[`InferenceQueue`] 配合 [`CancelToken`] 与 Panic 隔离的 [`TaskObserver`]。
 //! - **跨平台硬件加速矩阵单一来源**：由 [`platform`] 统一调度 CoreML / DirectML / CUDA / ROCm / NNAPI / XNNPACK。
-
+//!
 pub mod doc;
 pub mod ocr;
 pub mod platform;
