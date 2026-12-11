@@ -476,8 +476,8 @@ pub fn doc_main(img_bytes: &[u8]) -> Result<Vec<u8>> {
 /// 便捷文件路径入口（安全有界读取后委托 [`doc_main`] 处理）。
 ///
 /// # 描述
-/// 通过 [`fs::File::open`] 与 [`read_bounded`] 以 [`MAX_INPUT_IMAGE_BYTES`] 为上限流式读取文件内容，
-/// 在读取完整文件进入内存之前拦截超大文件或无限流设备（如 `/dev/zero`）。
+/// 内部调用 [`read_image_file_bounded`] 以 [`MAX_INPUT_IMAGE_BYTES`] 为上限流式读取本地图像文件，
+/// 在将完整文件载入内存之前拦截超大文件或无限流设备（如 `/dev/zero`），随后委托 [`doc_main`] 执行矫正与编码。
 ///
 /// # 参数
 /// * `input_img_path` - 本地输入图片文件路径。
