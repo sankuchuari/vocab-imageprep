@@ -415,7 +415,184 @@ fn decode_image_safely(img_bytes: &[u8]) -> Result<RgbImage> {
     Ok(decoded.to_rgb8())
 }
 
-/// 文档图像矫正、曝光增强、温和锐化与单通道 8 位灰度无压缩 BMP 编码主入口。
+/// 计算四边镜像外扩像素宽度。
+///
+/// # 描述
+/// 按原始图像短边的 [`EDGE_PAD_RATIO`]（4%）计算填充宽度，并将结果钳制在
+/// `[EDGE_PAD_MIN_PX, EDGE_PAD_MAX_PX]`（`24..=96` 像素）区间内。
+///
+/// # 参数
+/// * `orig_w` - 原始图像宽度（像素）。
+/// * `orig_h` - 原始图像高度（像素）。
+///
+/// # 返回值
+/// 单侧需外扩的镜像填充像素宽度。
+fn compute_edge_padding(orig_w: u32, orig_h: u32) -> u32 {
+    let short_side = orig_w.min(orig_h) as f32;
+    (short_side * EDGE_PAD_RATIO)
+        .round()
+        .clamp(EDGE_PAD_MIN_PX as f32, EDGE_PAD_MAX_PX as f32) as u32
+}
+
+/// 对 RGB 图像四边执行镜像反射填充（Reflect Padding）。
+///
+/// # 描述
+/// 为贴近画面边缘拍摄的纸张制造虚拟出血留白，避免 UVDoc 在空间网格重采样时于图像边界发生硬截断。
+/// 当 `pad == 0` 时直接返回原图的克隆副本。
+///
+/// # 参数
+/// * `img` - 待填充的原始三通道 [`RgbImage`]。
+/// * `pad` - 四周单侧外扩的像素宽度。
+///
+/// # 返回值
+/// 尺寸为 `(img.width() + pad * 2, img.height() + pad * 2)` 的镜像外扩 [`RgbImage`]。
+fn pad_reflect_rgb(img: &RgbImage, pad: u32) -> RgbImage {
+    if pad == 0 {
+        return img.clone();
+    }
+    let (w, h) = img.dimensions();
+    let new_w = w + pad * 2;
+    let new_h = h + pad * 2;
+    let src = img.as_raw();
+    let mut dst = vec![0u8; (new_w as usize) * (new_h as usize) * 3];
+
+    let reflect_coord = |coord: i32, limit: i32| -> usize {
+        if limit <= 1 {
+            return 0;
+        }
+        let mut c = coord;
+        while c < 0 || c >= limit {
+            if c < 0 {
+                c = -c;
+            }
+            if c >= limit {
+                c = 2 * limit - 2 - c;
+            }
+        }
+        c as usize
+    };
+
+    for ny in 0..new_h {
+        let sy = reflect_coord(ny as i32 - pad as i32, h as i32);
+        let dst_row = (ny as usize) * (new_w as usize) * 3;
+        let src_row = sy * (w as usize) * 3;
+        for nx in 0..new_w {
+            let sx = reflect_coord(nx as i32 - pad as i32, w as i32);
+            let d_idx = dst_row + (nx as usize) * 3;
+            let s_idx = src_row + sx * 3;
+            dst[d_idx..d_idx + 3].copy_from_slice(&src[s_idx..s_idx + 3]);
+        }
+    }
+
+    RgbImage::from_raw(new_w, new_h, dst).expect("pad_reflect_rgb 缓冲区尺寸必然匹配")
+}
+
+/// 对输出 CHW 浮点张量执行安全去边裁剪。
+///
+/// # 描述
+/// 当启用了推理前边缘镜像填充（`pad > 0`）时，向内微裁最外圈 `2px` 消除网格采样边界毛刺，
+/// 同时完整保留有效画幅内容，避免按填充比例硬切导致贴边文档被裁断。
+///
+/// # 参数
+/// * `data` - CHW 布局的 ONNX 模型输出浮点切片。
+/// * `full_w` - 输出张量总宽度（像素）。
+/// * `full_h` - 输出张量总高度（像素）。
+/// * `_orig_w` - 原始未填充图像宽度（保留用于接口对齐）。
+/// * `_orig_h` - 原始未填充图像高度（保留用于接口对齐）。
+/// * `pad` - 推理前使用的边缘填充宽度（像素）。
+///
+/// # 返回值
+/// 返回三元组 `(cropped_chw, crop_w, crop_h)`，依次为裁剪后的 CHW 浮点缓冲区及新宽高。
+fn crop_chw_valid_region(
+    data: &[f32],
+    full_w: u32,
+    full_h: u32,
+    _orig_w: u32,
+    _orig_h: u32,
+    pad: u32,
+) -> (Vec<f32>, u32, u32) {
+    // 仅在启用 Padding 时向内微裁 2px 消除采样边界毛刺，不再按 pad 比例硬切有效画作
+    let trim = if pad > 0 { 2 } else { 0 };
+    let crop_x = trim.min(full_w / 8);
+    let crop_y = trim.min(full_h / 8);
+    let crop_w = full_w.saturating_sub(crop_x * 2).max(1);
+    let crop_h = full_h.saturating_sub(crop_y * 2).max(1);
+
+    let full_plane = (full_w as usize) * (full_h as usize);
+    let crop_plane = (crop_w as usize) * (crop_h as usize);
+    let mut cropped = vec![0.0f32; crop_plane * 3];
+
+    for c in 0..3 {
+        let src_channel = &data[c * full_plane..(c + 1) * full_plane];
+        let dst_channel = &mut cropped[c * crop_plane..(c + 1) * crop_plane];
+        for y in 0..crop_h {
+            let src_start = ((crop_y + y) as usize) * (full_w as usize) + (crop_x as usize);
+            let dst_start = (y as usize) * (crop_w as usize);
+            dst_channel[dst_start..dst_start + crop_w as usize]
+                .copy_from_slice(&src_channel[src_start..src_start + crop_w as usize]);
+        }
+    }
+
+    (cropped, crop_w, crop_h)
+}
+
+/// 高清视觉扫描件出口。
+///
+/// # 描述
+/// 执行 UVDoc 文档曲面矫正后保留完整输出分辨率，按 `is_color` 编码为无损三通道 RGB 或单通道 L8 PNG 字节流，
+/// 封装为 [`PipelineOutput::ScanImage`] 返回。
+///
+/// # 参数
+/// * `img_bytes` - 原始编码图像字节切片。
+/// * `is_color` - 为 `true` 时输出三通道 RGB 彩色 PNG，为 `false` 时输出单通道 L8 黑白灰度 PNG。
+///
+/// # 返回值
+/// 成功时返回包含输出宽高、色彩模式及 PNG 字节流的 [`PipelineOutput::ScanImage`]。
+///
+/// # 错误
+/// 当图像解码失败、推理异常或 PNG 编码失败时返回 [`anyhow::Error`]。
+pub fn scan_bytes_to_output(img_bytes: &[u8], is_color: bool) -> Result<PipelineOutput> {
+    let (png_bytes, out_w, out_h) = run_uvdoc_with_postprocess(img_bytes, |data, w, h| {
+        let plane_size = (w as usize) * (h as usize);
+        let mut buf = Vec::new();
+        let encoder = PngEncoder::new(Cursor::new(&mut buf));
+
+        if is_color {
+            let mut rgb_buf = vec![0u8; plane_size * 3];
+            for i in 0..plane_size {
+                rgb_buf[i * 3] = (data[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgb_buf[i * 3 + 1] = (data[plane_size + i].clamp(0.0, 1.0) * 255.0).round() as u8;
+                rgb_buf[i * 3 + 2] =
+                    (data[plane_size * 2 + i].clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            encoder
+                .write_image(&rgb_buf, w, h, ColorType::Rgb8.into())
+                .context("编码彩色扫描件 PNG 失败")?;
+        } else {
+            let mut gray_buf = vec![0u8; plane_size];
+            for i in 0..plane_size {
+                let r = data[i].clamp(0.0, 1.0);
+                let g = data[plane_size + i].clamp(0.0, 1.0);
+                let b = data[plane_size * 2 + i].clamp(0.0, 1.0);
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                gray_buf[i] = (luma * 255.0).round() as u8;
+            }
+            encoder
+                .write_image(&gray_buf, w, h, ColorType::L8.into())
+                .context("编码黑白扫描件 PNG 失败")?;
+        }
+        Ok(buf)
+    })?;
+
+    Ok(PipelineOutput::ScanImage {
+        width: out_w,
+        height: out_h,
+        is_color,
+        png_bytes,
+    })
+}
+
+/// 文档图像矫正、曝光增强、温和锐化与单通道 8 位灰度无压缩 BMP 编码主入口（兼容 `v3.5.0` 管线）。
 ///
 /// # 描述
 /// 全平台通用入口，模型已内置并单例缓存。接收内存图片字节流，输出适合下游 OCR 引擎直接消费的 L8 BMP 字节流。
