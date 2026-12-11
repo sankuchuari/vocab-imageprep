@@ -148,24 +148,26 @@ impl InferenceQueue {
         }
     }
 
-    /// 非阻塞提交推理任务至队列。
+    /// 非阻塞提交推理任务至后台有界队列。
     ///
-    /// 不会阻塞调用方线程（如 UI 线程）。若队列已满则立即返回背压错误，
+    /// # 描述
+    /// 立即返回而不会阻塞调用方线程（如 UI 主线程）。若队列已满（容量上限 `32`）则立即返回背压错误，
     /// 且不会提前触发任何 `on_progress` 回调，保证“凡是收到进度回调的任务必有 `on_finished` 闭环”。
     ///
     /// # 参数
-    /// * `input` - 图像路径或字节数据。
-    /// * `observer` - 任务状态与结果回调监听器。
+    /// * `input` - 待推理的图像数据源（[`ImageInput::Path`] 或 [`ImageInput::Bytes`]）。
+    /// * `mode` - 任务输出模式控制（[`OutputMode`]）。
+    /// * `observer` - 实现了 [`TaskObserver`] 的生命周期与进度回调观察者。
     ///
     /// # 返回值
-    /// 成功时返回 `(TaskId, CancelToken)` 元组。
+    /// 成功入队时返回二元组 `(task_id, cancel_token)`，可用于追踪进度或随时取消任务。
     ///
     /// # 错误
-    /// * 当有界队列已满（背压）时返回队列满提示错误，调用方可稍后重试。
-    /// * 当后台工作线程异常断开时返回线程退出错误。
+    /// 当有界队列已满触发背压保护或后台工作线程已退出时返回 [`anyhow::Error`]。
     pub fn submit<O: TaskObserver>(
         &self,
         input: ImageInput,
+        mode: OutputMode,
         observer: O,
     ) -> Result<(TaskId, CancelToken)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -174,6 +176,7 @@ impl InferenceQueue {
         let job = QueuedJob {
             id,
             input,
+            mode,
             cancel_token: cancel_token.clone(),
             observer: Box::new(observer),
         };
