@@ -909,6 +909,95 @@ fn preprocess(img: &RgbImage, target_w: usize, target_h: usize) -> Vec<f32> {
     data
 }
 
+/// 内部通用推理执行器：完成解码、动态尺寸 UVDoc 推理（含 712x488 竖图旋正回退）、
+/// 全通道 NaN/Inf 校验，并在持锁期间直接消费输出张量切片执行传入的后处理闭包 `postprocess_fn`。
+fn run_uvdoc_with_postprocess<T, F>(
+    img_bytes: &[u8],
+    postprocess_fn: F,
+) -> Result<(T, u32, u32)>
+where
+    F: Fn(&[f32], u32, u32) -> Result<T>,
+{
+    let session_mutex = get_or_init_session()?;
+    let mut guard = session_mutex.lock();
+    let input_name = guard.inputs()[0].name().to_string();
+
+    let orig_img = decode_image_safely(img_bytes)?;
+    let (orig_w, orig_h) = orig_img.dimensions();
+    if orig_w == 0 || orig_h == 0 {
+        bail!("输入图像尺寸无效（width={orig_w}, height={orig_h}）");
+    }
+
+    // 推理前自动执行四边镜像外扩 Padding，消除贴边纸张的网格截断
+    let pad = compute_edge_padding(orig_w, orig_h);
+    let padded_img = pad_reflect_rgb(&orig_img, pad);
+    let (padded_w, padded_h) = padded_img.dimensions();
+    let (opt_w, opt_h) = compute_optimal_size(padded_w, padded_h);
+
+    let mut infer_once = |working_img: &RgbImage,
+                          base_w: u32,
+                          base_h: u32,
+                          cur_pad: u32,
+                          w: usize,
+                          h: usize|
+                          -> Result<(T, u32, u32)> {
+        let input_data = preprocess(working_img, w, h);
+        let input_tensor = Tensor::from_array(([1usize, 3, h, w], input_data))
+            .map_err(|e| anyhow!("构造输入张量失败: {e}"))?;
+
+        let outputs = guard
+            .run(inputs![input_name.as_str() => input_tensor])
+            .map_err(|e| anyhow!("ONNX 推理执行失败: {e}"))?;
+
+        let (shape, out_data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| anyhow!("提取输出张量失败: {e}"))?;
+
+        if shape.len() != 4 || shape[1] != 3 || shape[2] <= 0 || shape[3] <= 0 {
+            bail!("输出维度异常: {:?}", shape);
+        }
+
+        let full_w = shape[3] as u32;
+        let full_h = shape[2] as u32;
+        let plane_size = (full_w as usize) * (full_h as usize);
+
+        anyhow::ensure!(
+            out_data.len() >= plane_size * 3,
+            "输出张量长度不足: expected >= {}, got {}",
+            plane_size * 3,
+            out_data.len()
+        );
+        anyhow::ensure!(
+            out_data[..plane_size * 3].iter().all(|v| v.is_finite()),
+            "模型输出张量包含非法浮点值（NaN/Inf）"
+        );
+
+        let (valid_chw, out_w, out_h) =
+            crop_chw_valid_region(out_data, full_w, full_h, base_w, base_h, cur_pad);
+        let result = postprocess_fn(&valid_chw, out_w, out_h)?;
+        Ok((result, out_w, out_h))
+    };
+
+    match infer_once(&padded_img, orig_w, orig_h, pad, opt_w, opt_h) {
+        Ok(res) => Ok(res),
+        Err(primary_err) => {
+            eprintln!("警告：UVDoc 动态尺寸推理失败 ({primary_err:#})，回退至 712x488 标准推理");
+            let is_portrait = padded_h > padded_w;
+            let (working, bw, bh) = if is_portrait {
+                (imageops::rotate90(&padded_img), orig_h, orig_w)
+            } else {
+                (padded_img, orig_w, orig_h)
+            };
+            let (res, mut w, mut h) = infer_once(&working, bw, bh, pad, 712, 488)?;
+            if is_portrait {
+                std::mem::swap(&mut w, &mut h);
+            }
+            Ok((res, w, h))
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
